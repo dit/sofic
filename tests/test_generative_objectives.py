@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import time
+
 import numpy as np
 import pytest
+from scipy.optimize import OptimizeResult
 
 from sofic.examples.epsilon_machines import golden_mean_bidirectional
 from sofic.generators import coupled_generators as cg
+from sofic.generators import functional_generators as fg
 from sofic.generators.functional_generators import (
     functional_cover_search,
     minimal_functional_generator,
@@ -69,6 +73,44 @@ def test_functional_cover_search_lower_bound_when_truncated() -> None:
     assert not search.exact
     assert search.lower == pytest.approx(_RLL_G, abs=1e-9)
     assert search.lower <= 1.5 <= search.value + 1e-12
+
+
+def test_functional_cover_search_stops_at_its_deadline() -> None:
+    problem = cg._GeneratorProblem(_rll())
+    search = functional_cover_search(problem, deadline=time.monotonic() - 1.0)
+    assert search.stopped == "deadline"
+    assert not search.exact
+    assert search.lower == 0.0
+    np.testing.assert_array_equal(search.labels, np.arange(len(problem.lifted.pairs)))
+    assert functional_cover_search(problem, deadline=time.monotonic() + 60.0).stopped is None
+
+
+def test_functional_cover_search_time_limit_is_not_exhaustion(monkeypatch) -> None:
+    monkeypatch.setattr(fg, "milp", lambda *args, **kwargs: OptimizeResult(status=1, success=False, x=None))
+    search = functional_cover_search(cg._GeneratorProblem(_rll()), deadline=time.monotonic() + 60.0)
+    assert search.stopped == "time limit"
+    assert not search.exact
+
+
+def test_functional_cover_search_skips_many_rectangles_only_on_a_deadline(monkeypatch) -> None:
+    problem = cg._GeneratorProblem(_rll())
+    monkeypatch.setattr(fg, "_DEADLINE_MAX_RECTANGLES", 1)
+    search = functional_cover_search(problem, deadline=time.monotonic() + 60.0)
+    assert search.stopped == "more than 1 product rectangles"
+    assert not search.exact
+    assert functional_cover_search(problem).exact
+
+
+def test_generative_model_gives_the_functional_stage_a_deadline(monkeypatch) -> None:
+    from sofic.generators.generative_search import generative_model_from_bidirectional
+
+    monkeypatch.setattr(fg, "_DEADLINE_MAX_RECTANGLES", 1)
+    result = generative_model_from_bidirectional(
+        golden_mean_bidirectional(0.5), stages=("machines", "functional"), time_budget=60.0, early_certified=False
+    )
+    (stage,) = [s for s in result.stages if s["stage"] == "functional cover search"]
+    assert stage["stopped"] == "more than 1 product rectangles"
+    assert result.upper_source != "minimal functional generator"
 
 
 def test_functional_generator_certified_on_sixteen_pair_interleaved() -> None:

@@ -18,6 +18,7 @@ terminates.
 
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass
 from itertools import product
 
@@ -30,6 +31,9 @@ from sofic.generators.coupled_generators import _GeneratorProblem
 from sofic.generators.epsilon_machine import EpsilonMachine
 
 _MAX_RECTANGLES = 200_000
+# HiGHS checks its time limit only after a presolve whose cost grows faster than the column count: with a 5 s limit,
+# 20,000 rectangles stopped at 9 s and 132,103 at 343 s.
+_DEADLINE_MAX_RECTANGLES = 20_000
 _PRODUCT_RTOL = 1e-8
 _PRODUCT_ATOL = 1e-12
 _LIFT_ATOL = 1e-10
@@ -88,7 +92,8 @@ class FunctionalCoverSearch:
     ``labels[i]`` is the state of joint state ``i``; ``value`` its entropy; ``lower`` a certified lower
     bound on the least entropy of a functional generator (``lower == value`` when ``exact``);
     ``functional_common_information`` the first cover's entropy :math:`\\op{F}{S^+ : S^-}`;
-    ``rejected`` how many covers failed the lifting conditions.
+    ``rejected`` how many covers failed the lifting conditions; ``stopped`` why a deadline ended the
+    search (``None`` otherwise).
     """
 
     labels: np.ndarray
@@ -97,10 +102,19 @@ class FunctionalCoverSearch:
     exact: bool
     functional_common_information: float
     rejected: int
+    stopped: str | None = None
 
 
-def functional_cover_search(problem: _GeneratorProblem, *, max_covers: int = 2000) -> FunctionalCoverSearch:
-    """Least-entropy functional generator by exact cover with no-good cuts; see the module docstring."""
+def functional_cover_search(
+    problem: _GeneratorProblem, *, max_covers: int = 2000, deadline: float | None = None
+) -> FunctionalCoverSearch:
+    """Least-entropy functional generator by exact cover with no-good cuts; see the module docstring.
+
+    ``deadline`` is a :func:`time.monotonic` value. Each solve gets the time left as its limit, and a solve
+    stopped there or a deadline passed between covers ends the search with ``exact`` False and the identity
+    cover; ``lower`` then counts only the covers solved to optimality. With a deadline the search is skipped
+    above 20,000 product rectangles, where HiGHS runs far past its time limit.
+    """
     lifted = problem.lifted
     pairs, p = list(lifted.pairs), lifted.p
     n = len(pairs)
@@ -115,12 +129,28 @@ def functional_cover_search(problem: _GeneratorProblem, *, max_covers: int = 200
     cuts: list[np.ndarray] = []
     lower = 0.0
     first = None
+
+    def stop(reason: str) -> FunctionalCoverSearch:
+        return FunctionalCoverSearch(best_labels, best_value, lower, False, first or best_value, len(cuts), reason)
+
+    if deadline is not None and len(blocks) > _DEADLINE_MAX_RECTANGLES:
+        return stop(f"more than {_DEADLINE_MAX_RECTANGLES:,} product rectangles")
     for _ in range(max_covers):
+        options: dict[str, float] = {}
+        if deadline is not None:
+            left = deadline - time.monotonic()
+            if left <= 0.0:
+                return stop("deadline")
+            options["time_limit"] = left
         constraints = [LinearConstraint(cover, 1, 1)]
         if cuts:
             cut_rows = np.array(cuts)
             constraints.append(LinearConstraint(cut_rows, -np.inf, cut_rows.sum(axis=1) - 1))
-        res = milp(costs, constraints=constraints, integrality=np.ones(len(blocks)), bounds=Bounds(0, 1))
+        res = milp(
+            costs, constraints=constraints, integrality=np.ones(len(blocks)), bounds=Bounds(0, 1), options=options
+        )
+        if res.status == 1:
+            return stop("time limit")
         if not res.success:
             return FunctionalCoverSearch(best_labels, best_value, best_value, True, first or best_value, len(cuts))
         chosen = np.flatnonzero(res.x > 0.5)
