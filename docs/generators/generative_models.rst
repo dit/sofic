@@ -307,7 +307,10 @@ support, so the search
 least-entropy exact cover by product rectangles, whose value is the functional common information
 :math:`\op{F}{S^+ : S^-}` :cite:`james2017multivariate`, checks the lifting conditions, and
 excludes failed covers until one generates. The result is exact, with a certified lower bound if
-``max_covers`` runs out. On the :math:`(2, \infty)` process the first cover has entropy
+``max_covers`` runs out. With a ``deadline`` (the pipeline's functional stage passes 30% of the
+remaining budget) each solve is limited to the time left, and the search stops with ``exact`` False
+when it passes; it is skipped above 20,000 product rectangles, where HiGHS runs far past its time
+limit. On the :math:`(2, \infty)` process the first cover has entropy
 :math:`2 - \tfrac38 \log_2 3` but does not generate; the minimal functional generator has
 :math:`3/2` bits, equal to :math:`C_g`.
 

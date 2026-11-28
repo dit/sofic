@@ -1079,7 +1079,7 @@ def _bracket_search(
 
     if "functional" in stages and not out_of_time("functional cover search"):
         try:
-            cover = functional_cover_search(problem)
+            cover = functional_cover_search(problem, deadline=share(0.3))
         except StochasticValidationError as exc:
             log.append({"stage": "functional cover search", "error": str(exc)})
         else:
@@ -1089,9 +1089,13 @@ def _bracket_search(
                     "value": cover.value,
                     "exact": cover.exact,
                     "rejected covers": cover.rejected,
+                    "stopped": cover.stopped,
                 }
             )
-            offer("minimal functional generator", problem.channel_seed(np.eye(cover.labels.max() + 1)[cover.labels]))
+            if cover.stopped is None:
+                offer(
+                    "minimal functional generator", problem.channel_seed(np.eye(cover.labels.max() + 1)[cover.labels])
+                )
 
     if "lifted" in stages and not out_of_time("lifted channel"):
         if small:

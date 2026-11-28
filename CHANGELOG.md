@@ -76,6 +76,15 @@ brute-force reference or a closed-form value and has a regression test.
 - `targeted_line_split_seeds` begins no start after its deadline, even when none has succeeded, and a running
   Nelder-Mead start stops there while COBYLA keeps its last feasible point; only the polish of the best decomposition
   runs past it. On `n3-t131-d2` seventeen failed starts had carried the stage 466 s past its deadline.
+- `functional_cover_search` takes a `deadline`, and the pipeline's functional stage gets 30% of the remaining budget.
+  Each solve gets the time left as HiGHS's time limit; a solve stopped there, or a deadline passed between covers,
+  ends the search with `exact` False, the identity cover and `stopped` set, and the stage then offers no generator.
+  With a deadline the search is skipped above 20,000 product rectangles, since HiGHS checks its time limit only after
+  a presolve whose cost grows faster than the column count. On `s3-n2-t0022-d2`, a 2-state ternary process with
+  132,103 product rectangles, the first cover took 535 s and a 5 s time limit stopped it at 343 s (at 9 s with
+  20,000 of its rectangles), and `generative_model` took 750 s on a 300 s budget when the stage started before its
+  deadline. Of the 825 processes in the generator archive it is the only one with more than 20,000 product
+  rectangles and fewer than `product_rectangles`' limit of 200,000 (median 6, next largest 12,297).
 - With `time_budget`, the stages from the simplex-chain search on stop a fifth of the budget early when the final
   generator heaviest-term bound can run (`generator_heaviest_term`, not Wyner, at most 14 causal states), and that
   stage gets the rest. The stages before the chain search still share the whole budget. Every stage takes a share
