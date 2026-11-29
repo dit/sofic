@@ -73,6 +73,89 @@ def test_a_truncated_build_reports_the_future_window_bound() -> None:
     assert (wyner.lower, wyner.lower_source) == (0.0, "trivial lower bound")
 
 
+def _fail_builds(monkeypatch, bidir_class: str = "explosion") -> None:
+    """Make every bidirectional build fail with ``bidir_class``."""
+    from sofic.generators import bidirectional_build as bb
+
+    failed = bb.BidirBuildResult(None, bb.BidirPreflightResult(bidir_class, reverse_max_states=10_000, error="test"))
+    monkeypatch.setattr(bb, "try_build_bidirectional", lambda forward, **kwargs: failed)
+
+
+def _golden_mean_entropy() -> float:
+    return float(-(1 / 3) * np.log2(1 / 3) - (2 / 3) * np.log2(2 / 3))
+
+
+def test_an_exploding_build_is_bracketed_from_the_forward_machine(monkeypatch) -> None:
+    from sofic.generators.coupled_generators import CoupledGenerativeModel
+
+    _fail_builds(monkeypatch)
+    monkeypatch.setattr(gs, "_future_window_bound", lambda forward, **kwargs: (0.5, "a bound", [{"stage": "a bound"}]))
+    result = generative_model(golden_mean(0.5), hmm_search=False, rng=np.random.default_rng(0))
+    assert result.stages[0]["stage"] == "bidirectional build"
+    assert result.stages[0]["bidir_class"] == "explosion"
+    assert isinstance(result.model, CoupledGenerativeModel)
+    assert (result.lower, result.lower_source, result.lower_certified) == (0.5, "a bound", True)
+    assert result.upper_source == "epsilon machine"
+    assert result.upper == pytest.approx(_golden_mean_entropy(), abs=1e-12)
+    assert result.reproduction_error is not None and result.reproduction_error < 1e-12
+    assert not result.certified
+    assert result.decomposition is None
+    assert result.structure is not None and result.structure["n_states"] == 2
+    assert result.structure["weights"] == pytest.approx([2 / 3, 1 / 3])
+    assert result.structure["lifted"] is None
+    skipped = [s["stage"] for s in result.stages if s.get("skipped") == "needs the reverse ε-machine"]
+    assert skipped == list(gs._REVERSE_STAGES)
+    assert result.stages[-1]["stage"] == "reliability summary"
+
+
+def test_the_forward_only_bracket_keeps_to_its_budget(monkeypatch) -> None:
+    _fail_builds(monkeypatch)
+    start = time.monotonic()
+    result = generative_model(golden_mean(0.5), time_budget=4.0, rng=np.random.default_rng(0))
+    assert time.monotonic() - start < 4.4
+    window = max(s["value"] for s in result.stages if s["stage"].startswith("future-window"))
+    assert result.lower == window
+    assert result.lower <= result.upper <= _golden_mean_entropy() + 1e-6
+    assert "belief-free HMM search" in {s["stage"] for s in result.stages}
+
+
+def test_other_failed_builds_and_entry_points_still_raise(monkeypatch) -> None:
+    from sofic.exceptions import MixedStateExplosionError, StochasticValidationError
+    from sofic.generators.functional_generators import minimal_functional_generator
+
+    _fail_builds(monkeypatch)
+    with pytest.raises(MixedStateExplosionError, match=r"failed \(explosion\)"):
+        gs.minimal_wyner_model(golden_mean(0.5))
+    with pytest.raises(MixedStateExplosionError, match=r"failed \(explosion\)"):
+        minimal_functional_generator(golden_mean(0.5))
+    _fail_builds(monkeypatch, "failed_build")
+    with pytest.raises(StochasticValidationError, match=r"failed \(failed_build\)"):
+        generative_model(golden_mean(0.5))
+
+
+def _exploding_forward():
+    """n3-t059-d3 of the binary 3-state dataset; its reverse mixed-state presentation passes 1,000 states."""
+    mats = {
+        0: np.array([[0.6326610218842386, 0.0, 0.0], [0.6594864914964855, 0.0, 0.0], [0.0, 0.04355642859348044, 0.0]]),
+        1: np.array([[0.0, 0.3673389781157614, 0.0], [0.0, 0.0, 0.34051350850351453], [0.0, 0.0, 0.9564435714065196]]),
+    }
+    return from_symbol_matrices((0, 1, 2), (0, 1), mats)
+
+
+@pytest.mark.slow
+def test_an_exploding_build_reports_the_future_window_bound() -> None:
+    start = time.monotonic()
+    result = generative_model(
+        _exploding_forward(), reverse_max_states=1000, use_ladder=False, time_budget=60.0, rng=np.random.default_rng(0)
+    )
+    assert time.monotonic() - start < 66.0
+    assert result.stages[0]["bidir_class"] == "explosion"
+    window = max(s["value"] for s in result.stages if s["stage"].startswith("future-window"))
+    # without a deadline the window bounds are 0.8828032 (L = 2) and 0.8827307 (L = 3); C_mu^+ is 1.0795992
+    assert result.lower == window > 0.85
+    assert result.lower < result.upper <= 1.0795992 + 1e-6
+
+
 def test_generative_model_from_forward_epsilon_machine_certifies_golden_mean() -> None:
     forward = golden_mean(0.5)
     rng = np.random.default_rng(0)
