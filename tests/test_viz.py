@@ -2,6 +2,15 @@
 
 from __future__ import annotations
 
+import base64
+import io
+import os
+import re
+import shutil
+import struct
+import sys
+from pathlib import Path
+
 import pytest
 
 from sofic.automata.dfa import DFA
@@ -16,6 +25,7 @@ from sofic.viz._format import (
     format_prob_rational,
     format_state,
 )
+from sofic.viz._terminal import kitty_image, supports_kitty_graphics, terminal_graph_attr
 from sofic.viz._tikz_format import format_state_tikz_node
 from sofic.viz.graphviz import model_to_graphviz
 from sofic.viz.tikz import model_to_tikz
@@ -236,6 +246,118 @@ def test_draw_method(tmp_path):
     out = dfa.draw(filename=str(tmp_path / "dfa"), format="svg", view=False)
     assert out is not None
     assert out.endswith(".svg")
+
+
+class _Terminal(io.StringIO):
+    """A captured stream that reports being a terminal."""
+
+    def isatty(self) -> bool:
+        return True
+
+
+def _terminal_env(monkeypatch, **env: str) -> None:
+    for name in ("TERM", "TERM_PROGRAM", "KITTY_WINDOW_ID", "TMUX", "STY"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+
+
+def _viewer(monkeypatch) -> list[str]:
+    """Record the files Graphviz would open in the system viewer, instead of opening them."""
+    opened: list[str] = []
+    monkeypatch.setattr(graphviz.Digraph, "_view", lambda _self, filepath, **_kwargs: opened.append(filepath))
+    return opened
+
+
+def test_draw_view_opens_the_written_file(tmp_path, monkeypatch):
+    opened = _viewer(monkeypatch)
+    out = _dfa().draw(filename=str(tmp_path / "dfa"), view=True)
+    assert opened == [out]
+    assert [path.name for path in tmp_path.iterdir()] == ["dfa.svg"]
+    assert "<svg" in Path(out).read_text(encoding="utf-8")
+
+
+def test_draw_opens_a_pdf_outside_kitty_terminals(monkeypatch):
+    _terminal_env(monkeypatch, TERM="xterm-256color", TERM_PROGRAM="Apple_Terminal")
+    terminal = _Terminal()
+    monkeypatch.setattr(sys, "stdout", terminal)
+    opened = _viewer(monkeypatch)
+    assert _dfa().draw() is None
+    (path,) = map(Path, opened)
+    try:
+        assert path.name == "DFA.pdf"
+        assert path.read_bytes().startswith(b"%PDF")
+    finally:
+        shutil.rmtree(path.parent)
+    assert terminal.getvalue() == ""
+
+
+def test_draw_shows_inline_in_kitty_terminals(monkeypatch):
+    _terminal_env(monkeypatch, TERM="xterm-ghostty")
+    terminal = _Terminal()
+    monkeypatch.setattr(sys, "stdout", terminal)
+    opened = _viewer(monkeypatch)
+    monkeypatch.setattr("sofic.viz.graphviz.terminal_graph_attr", lambda _stream: {"dpi": "192"})
+    assert _dfa().draw() is None
+    assert opened == []
+    out = terminal.getvalue()
+    assert out.startswith("\x1b_Ga=T,f=100,")
+    assert out.endswith("\x1b\\\n")
+    png = base64.b64decode("".join(re.findall(r";([^\x1b]*)\x1b\\", out)))
+    expected = model_to_graphviz(_dfa(), graph_attr={"dpi": "192"}).pipe(format="png")
+    assert png[:24] == expected[:24]  # PNG signature and IHDR dimensions
+
+
+@pytest.mark.parametrize(
+    ("env", "tty", "expected"),
+    [
+        ({"TERM": "xterm-ghostty"}, True, True),
+        ({"TERM_PROGRAM": "ghostty"}, True, True),
+        ({"TERM": "xterm-kitty"}, True, True),
+        ({"KITTY_WINDOW_ID": "1"}, True, True),
+        ({"TERM": "xterm-256color", "TERM_PROGRAM": "Apple_Terminal"}, True, False),
+        ({"TERM": "xterm-ghostty", "TMUX": "/tmp/tmux-501/default,1,0"}, True, False),
+        ({"TERM": "xterm-kitty", "STY": "1.ttys000.host"}, True, False),
+        ({"TERM": "xterm-ghostty"}, False, False),
+    ],
+)
+def test_supports_kitty_graphics(monkeypatch, env, tty, expected):
+    _terminal_env(monkeypatch, **env)
+    assert supports_kitty_graphics(_Terminal() if tty else io.StringIO()) is expected
+
+
+def test_kitty_image_chunks_the_payload():
+    png = b"\x89PNG\r\n\x1a\n" + bytes(range(256)) * 30
+    out = kitty_image(png)
+    chunks = re.findall(r"\x1b_G([^;]*);([^\x1b]*)\x1b\\", out)
+    assert "".join(f"\x1b_G{keys};{data}\x1b\\" for keys, data in chunks) == out
+    assert [keys for keys, _ in chunks] == ["a=T,f=100,q=2,m=1", "m=1", "m=0"]
+    assert [len(data) for _, data in chunks[:-1]] == [4096, 4096]
+    assert base64.b64decode("".join(data for _, data in chunks)) == png
+
+
+@pytest.mark.parametrize(
+    ("pixels", "expected"),
+    [((1680, 1360), {"dpi": "175", "size": "9.6,7.382"}), ((0, 0), {})],
+)
+def test_terminal_graph_attr_reads_the_window_size(pixels, expected):
+    pty = pytest.importorskip("pty")
+    import fcntl
+    import termios
+
+    leader, follower = pty.openpty()
+    try:
+        # 40 rows of 34 pixels: 11pt labels at 175 dpi are 27 pixels tall
+        fcntl.ioctl(follower, termios.TIOCSWINSZ, struct.pack("4H", 40, 120, *pixels))
+        with os.fdopen(follower, "w", closefd=False) as stream:
+            assert terminal_graph_attr(stream) == expected
+    finally:
+        os.close(leader)
+        os.close(follower)
+
+
+def test_terminal_graph_attr_needs_a_terminal():
+    assert terminal_graph_attr(io.StringIO()) == {}
 
 
 def test_golden_mean_bidirectional_paper_style_dot():

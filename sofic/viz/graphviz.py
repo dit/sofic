@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import sys
+import tempfile
 from collections.abc import Hashable
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from sofic.base import StateMachine
 from sofic.viz._context import VizContext, viz_context
 from sofic.viz._format import format_state
 from sofic.viz._names import node_names
+from sofic.viz._terminal import kitty_image, supports_kitty_graphics, terminal_graph_attr
 
 if TYPE_CHECKING:
     import graphviz
@@ -150,15 +154,26 @@ def draw(
     view: bool = False,
     **kwargs: Any,
 ) -> str | None:
-    """Render ``model`` to a file or open it in a viewer.
+    """Render ``model`` to a file, or show it.
 
-    Returns the output path when ``filename`` is given.
+    With ``filename``, write the diagram in ``format`` and return the output
+    path; ``view=True`` also opens it in the system viewer.
+
+    Without ``filename``, show the diagram, also from a terminal (IPython or
+    the plain REPL): inline in terminals that support the `kitty graphics
+    protocol <https://sw.kovidgoyal.net/kitty/graphics-protocol/>`__ (kitty,
+    Ghostty; not inside tmux or screen), with its text matched to the
+    terminal's and fit to the window, and otherwise as a temporary PDF in the
+    system viewer. ``format`` and ``view`` do not apply then.
     """
+    if filename is None and supports_kitty_graphics(sys.stdout):
+        kwargs["graph_attr"] = {**terminal_graph_attr(sys.stdout), **(kwargs.get("graph_attr") or {})}
+        sys.stdout.write(kitty_image(model_to_png(model, **kwargs)) + "\n")
+        sys.stdout.flush()
+        return None
     dot = model_to_graphviz(model, **kwargs)
     if filename is None:
-        dot.view(format=format, cleanup=True)
+        directory = Path(tempfile.mkdtemp(prefix="sofic-"))
+        dot.render(outfile=directory / f"{dot.name}.pdf", cleanup=True, view=True)
         return None
-    path = dot.render(filename=filename, format=format, cleanup=True)
-    if view:
-        dot.view(filename=path, cleanup=True)
-    return path
+    return dot.render(filename=filename, format=format, cleanup=True, view=view)

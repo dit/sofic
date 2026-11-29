@@ -5,6 +5,14 @@
 A second correctness review: every fix below was reproduced against a
 brute-force reference or a closed-form value and has a regression test.
 
+### Drawing from a terminal
+
+- `draw()` with no filename shows the diagram: inline in terminals that support the kitty graphics protocol (kitty,
+  Ghostty; not inside tmux or screen), with its text matched to the terminal's and fit to the window, and otherwise
+  as a temporary PDF in the system viewer. It raised `TypeError`, passing `format` to `graphviz.Digraph.view`.
+- `draw(filename, view=True)` opens the file it wrote. It overwrote that file with the DOT source and opened
+  `<filename>.svg.pdf`.
+
 ### Truncated bidirectional machines
 
 - `generative_model` no longer reports lower bounds of a truncation as bounds on the process. When the reverse
