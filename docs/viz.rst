@@ -21,12 +21,19 @@ installed (``pip install sofic[viz]`` plus the system ``graphviz`` binary):
    from sofic.examples import golden_mean
 
    eps = golden_mean(0.5)
-   eps.draw()                 # write / view a rendered diagram
+   eps.draw()                 # show the diagram (see below)
+   eps.draw("golden_mean")    # write golden_mean.svg
    dot = eps.to_graphviz()    # a graphviz.Digraph for further styling
    svg = sofic.viz.model_to_svg(eps)
 
 Models implement Jupyter display via ``_repr_mimebundle_``, so simply
 evaluating a model in a notebook shows its diagram when Graphviz is available.
+
+From a terminal (IPython or the plain Python REPL), ``draw()`` with no filename
+shows the diagram inline in terminals that support the `kitty graphics protocol
+<https://sw.kovidgoyal.net/kitty/graphics-protocol/>`__ (kitty, Ghostty), with
+its text matched to the terminal's and fit to the window. Elsewhere, including
+inside tmux or screen, it opens a temporary PDF in the system viewer.
 
 By default, edges that share an emission (or an input/label symbol, on
 automata and shifts with no emissions) are drawn in the same colour. Pass

@@ -168,7 +168,12 @@ class StateMachine(ABC):
         return model_to_graphviz(self, **kwargs)
 
     def draw(self, filename: str | None = None, **kwargs: Any) -> str | None:
-        """Render this model with Graphviz."""
+        """Render this model with Graphviz to ``filename``, or show it.
+
+        Without ``filename`` the diagram appears inline in terminals that
+        support the kitty graphics protocol (kitty, Ghostty) and otherwise in
+        the system viewer; see :func:`sofic.viz.draw`.
+        """
         from sofic.viz.graphviz import draw
 
         return draw(self, filename=filename, **kwargs)
