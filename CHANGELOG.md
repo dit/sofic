@@ -30,6 +30,17 @@ brute-force reference or a closed-form value and has a regression test.
   truncated build with 69 reverse states the search ran 163 s past its share (`generative_model` took 392 s on a
   300 s budget, 491 s on `main`).
 
+### Exploding bidirectional builds
+
+- `generative_model` no longer raises when the bidirectional build explodes (`bidir_class` `"explosion"`: the reverse
+  mixed-state presentation does not close, after the retry ladder). It brackets `C_g` from the forward machine alone:
+  the lower bound is the future-window generator coverage bound (Löhr & Ay 2009), computed first with at most 30% of
+  the budget, and the upper bound the least state entropy among the forward ε-machine and the belief-free HMM
+  search's generators, word-verified against the forward machine. The stages that need the reverse ε-machine are
+  logged as skipped, and `decomposition` is `None`. On a binary 3-state process whose reverse presentation passes
+  1,000 states, a 60 s run with `reverse_max_states=1000` and no ladder returns [0.8827307, 1.0795992]. Other failed
+  builds still raise, as do `minimal_wyner_model` and `minimal_functional_generator`.
+
 ### Coverage bound: least entropy under the caps
 
 - `coverage_entropy_lower(caps)`, the last step of `coverage_bound`, `generator_coverage_bound` and the pipeline's

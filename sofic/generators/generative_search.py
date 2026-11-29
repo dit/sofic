@@ -58,8 +58,14 @@ bound the truncation. :func:`generative_model` skips those stages (the excess en
 the exact path, the heaviest-term bounds and the restricted global bound's) and reports the larger future-window
 generator coverage bound at :math:`L = 2` and 3 (:func:`~sofic.generators.generator_problem_spec.window_spec`), a
 lower bound on :math:`C_g` :cite:`LohrAy2009` that needs only the forward machine, computed first with at most 30%
-of the budget. :func:`minimal_wyner_model` reports ``lower`` 0 there. Machines whose bidirectional build fails still
-raise.
+of the budget. :func:`minimal_wyner_model` reports ``lower`` 0 there.
+
+*Exploding builds.* When the reverse mixed-state presentation does not close (``bidir_class`` ``"explosion"``),
+:func:`generative_model` brackets :math:`C_g` from the forward machine alone: ``lower`` is the same future-window
+bound, and ``upper`` the least state entropy among the forward ε-machine and the belief-free HMM search's generators,
+word-verified against the forward machine. The stages that need the reverse ε-machine are logged as skipped, and
+``decomposition`` is ``None``. Other failed builds raise, as do :func:`minimal_wyner_model` and
+:func:`~sofic.generators.functional_generators.minimal_functional_generator` on any failed build.
 
 Every candidate is word-verified. ``certified`` reports when ``lower`` meets ``upper``.
 :func:`minimal_wyner_model` runs the same stages ranked by :math:`\I{W : S^+, S^-}`; the functional
@@ -77,7 +83,7 @@ from typing import Any, Literal
 
 import numpy as np
 
-from sofic.exceptions import StochasticValidationError
+from sofic.exceptions import MixedStateExplosionError, StochasticValidationError
 from sofic.generators.bidirectional_epsilon_machine import BidirectionalEpsilonMachine
 from sofic.generators.coupled_generators import (
     CoupledGenerativeModel,
@@ -117,6 +123,7 @@ from sofic.generators.separating_generators import (
     theorem_generator,
 )
 from sofic.generators.simplex_chains import simplex_chain_search
+from sofic.graph import ATTR_EMISSION, ATTR_PROB, TransitionGraph
 
 _MAX_RECTANGLES = 7
 _FLOW_THRESHOLDS = ((0.6,), (0.55, 0.65))
@@ -144,6 +151,17 @@ _GENERATOR_HEAVIEST_TERM_SHARE = 0.2
 # 3-state process without a deadline), and the share of a time budget it may use.
 _WINDOW_NODES = {2: (1000, 2000), 3: (300, 600)}
 _WINDOW_SHARE = 0.3
+# Stages of the bracket search that need the reverse ε-machine, skipped when its build explodes.
+_REVERSE_STAGES = (
+    "lower bounds",
+    "exact path",
+    "simplex-chain search",
+    "memory lifts",
+    "functional cover search",
+    "lifted channel",
+    "universal coupled search",
+    "generator heaviest-term bound (certified)",
+)
 # The restricted global bound runs only on SCIP models up to this many variables (two-step flows included;
 # 3-state binary processes at 4 states have about 1,200), and for this many seconds when there is no budget.
 _GLOBAL_BOUND_MAX_VARS = 2_000
@@ -347,6 +365,15 @@ def _theorem_applies(problem: _GeneratorProblem, *, atol: float = 1e-10) -> bool
     return f_crit < atol and r_crit < atol
 
 
+class _BuildExplosionError(MixedStateExplosionError):
+    """A bidirectional build that exploded, with the forward ε-machine and the build log."""
+
+    def __init__(self, message: str, forward: EpsilonMachine, meta: dict[str, Any]) -> None:
+        super().__init__(message)
+        self.forward = forward
+        self.meta = meta
+
+
 def resolve_bidirectional(
     machine: BidirectionalEpsilonMachine | EpsilonMachine,
     *,
@@ -357,7 +384,9 @@ def resolve_bidirectional(
     """Build or accept a bidirectional ε-machine for generator search.
 
     A bidirectional input is classed as a build would be: ``"truncated"`` when the reverse ε-machine of its
-    forward machine is infinite, ``"finite"`` otherwise.
+    forward machine is infinite, ``"finite"`` otherwise. A failed build raises
+    :class:`~sofic.exceptions.StochasticValidationError` (a
+    :class:`~sofic.exceptions.MixedStateExplosionError` when it exploded).
     """
     from sofic.generators.bidirectional_build import try_build_bidirectional
 
@@ -379,7 +408,10 @@ def resolve_bidirectional(
     if built.preflight.error:
         meta["build_error"] = built.preflight.error
     if built.bidir is None:
-        raise StochasticValidationError(f"generative_model: bidirectional build failed ({built.preflight.bidir_class})")
+        message = f"generative_model: bidirectional build failed ({built.preflight.bidir_class})"
+        if built.preflight.bidir_class == "explosion":
+            raise _BuildExplosionError(message, forward, meta)
+        raise StochasticValidationError(message)
     return built.bidir, meta
 
 
@@ -410,6 +442,129 @@ def _future_window_bound(
         if cov.value > value:
             value, source = cov.value, stage
     return value, source, log
+
+
+def _model_from_matrices(
+    symbols: Sequence[Any], matrices: Sequence[np.ndarray], pi: np.ndarray, alphabet: frozenset[Any], cutoff: float
+) -> CoupledGenerativeModel:
+    """The generator with symbol matrices ``matrices`` (in ``symbols`` order), started from ``pi``; states of weight
+    at most ``cutoff`` are dropped and smaller entries cleared, as in
+    :func:`~sofic.generators.coupled_generators._model_from_kernel`."""
+    pi = np.asarray(pi, dtype=float)
+    T = [np.asarray(M, dtype=float) for M in matrices]
+    active = [w for w in range(len(pi)) if pi[w] > cutoff]
+    names = {w: f"G{i}" for i, w in enumerate(active)}
+    graph = TransitionGraph()
+    for w in active:
+        graph.add_state(names[w])
+    for w in active:
+        row = np.array([M[w, active] for M in T])
+        row = np.where(row > cutoff, row, 0.0)
+        row /= row.sum()
+        for xi, x in enumerate(symbols):
+            for j, v in enumerate(active):
+                if row[xi, j] > 0:
+                    graph.add_transition(names[w], names[v], **{ATTR_PROB: float(row[xi, j]), ATTR_EMISSION: x})
+    mass = pi[active] / pi[active].sum()
+    model = CoupledGenerativeModel(
+        graph=graph,
+        initial_distribution={names[w]: float(m) for w, m in zip(active, mass, strict=True)},
+        observation_alphabet=alphabet,
+    )
+    model.validate()
+    return model
+
+
+def _forward_only_result(
+    forward: EpsilonMachine,
+    build_meta: dict[str, Any],
+    *,
+    explicit: int,
+    k_max: int,
+    hmm_search: bool,
+    hmm_search_starts: int,
+    global_bound: bool,
+    reproduction_atol: float,
+    time_budget: float | None,
+    rng: np.random.Generator | None,
+) -> GenerativeModelResult:
+    """The bracket on :math:`C_g` from the forward ε-machine alone, for a process whose bidirectional build exploded.
+
+    ``lower`` is the future-window generator coverage bound, computed first with at most 30% of ``time_budget``.
+    ``upper`` is the least state entropy among the forward ε-machine and the belief-free HMM search's generators
+    (the rest of the budget, split evenly between the state counts), each word-verified against the forward machine.
+    The stages that need the reverse ε-machine are logged as skipped.
+    """
+    from sofic.generators.hmm_search import _stationary
+    from sofic.generators.matrices import emission_tensors, symbol_matrices
+    from sofic.generators.minimal_generative_model import _reproduction_error, _reproduction_length
+
+    log = _StageLog()
+    log.append({"stage": "bidirectional build", **build_meta})
+    end = None if time_budget is None else log.start + time_budget
+    stop = None if time_budget is None else log.start + _WINDOW_SHARE * time_budget
+    lower, lower_source, window_log = _future_window_bound(forward, explicit=explicit, k_max=k_max, deadline=stop)
+    for entry in window_log:
+        log.append(entry)
+    for stage in (*_REVERSE_STAGES, *(("restricted global bound",) if global_bound else ())):
+        log.append({"stage": stage, "skipped": "needs the reverse ε-machine"})
+
+    mats = symbol_matrices(forward.to_mealy())
+    symbols = list(mats)
+    T = [np.asarray(mats[x], dtype=float) for x in symbols]
+    pi = _stationary(np.sum(T, axis=0))
+    candidates = [(_entropy(pi), "epsilon machine", T, pi)]
+    log.append({"stage": "epsilon machine", "value": candidates[0][0]})
+    if hmm_search:
+        ks = range(len(pi), len(pi) + (3 if end is not None else 2))
+        n_starts = hmm_search_starts if end is not None else 2
+        found = 0
+        for i, k in enumerate(ks):
+            now = time.monotonic()
+            if end is not None and now >= end:
+                break
+            deadline = None if end is None else now + (end - now) / (len(ks) - i)
+            for res in hmm_generator_search(forward, k, starts=n_starts, rng=rng, deadline=deadline)[:2]:
+                name = f"belief-free HMM k={k} (start {res.start})"
+                log.append({"stage": name, "value": res.entropy, "word_residual": res.word_residual})
+                candidates.append((res.entropy, name, list(res.matrices), np.asarray(res.pi, dtype=float)))
+                found += 1
+        log.append({"stage": "belief-free HMM search", "k": list(ks), "starts": n_starts, "generators": found})
+
+    length = _reproduction_length(forward)
+    for _, name, matrices, weights in sorted(candidates, key=lambda c: c[0]):
+        model = _model_from_matrices(symbols, matrices, weights, forward.observation_alphabet, 1e-9)
+        error = float(_reproduction_error(model, forward, max_length=length))
+        if error > reproduction_atol:
+            continue
+        start, model_mats = emission_tensors(model)
+        start = np.asarray(start, dtype=float)
+        drift = start @ sum(np.asarray(M, dtype=float) for M in model_mats.values()) - start
+        if float(np.abs(drift).max()) > reproduction_atol:
+            continue
+        upper = _entropy(start)
+        return _finalize_result(
+            GenerativeModelResult(
+                model=model,
+                upper=upper,
+                lower=float(min(lower, upper)),
+                upper_source=name,
+                lower_source=lower_source,
+                exact_common_information_estimate=None,
+                separating_variables_generate=False,
+                stages=log,
+                budget_exhausted=end is not None and time.monotonic() >= end,
+                reproduction_error=error,
+                structure={
+                    "n_states": len(start),
+                    "weights": sorted((float(w) for w in start), reverse=True),
+                    "functional": None,
+                    "lifting_residual": None,
+                    "lifted": None,
+                },
+            )
+        )
+    raise StochasticValidationError("generative_model: no generator of the forward ε-machine reproduces it")
 
 
 def _channel_matrix(problem: _GeneratorProblem, channel: dict) -> np.ndarray:
@@ -1472,7 +1627,8 @@ def generative_model(
 
     1. Build a bidirectional ε-machine (preflight / optional retry ladder). On a truncation (the reverse ε-machine
        is infinite) the future-window generator coverage bound replaces the lower bounds computed on it; see
-       "Truncated builds" in the module docstring.
+       "Truncated builds" in the module docstring. When the build explodes, the search falls back to the forward
+       machine alone ("Exploding builds" there).
     2. Certified lower bounds and persistent-crypticity test on the edge.
     3. When :math:`p.\\chi^+ \\approx p.\\chi^- \\approx 0` (cryptic order at most 1), the exact path writes down
        the generator of a least-entropy separating decomposition with at most :math:`K(P)` terms
@@ -1494,9 +1650,23 @@ def generative_model(
     ``global_bound`` and ``global_bound_states`` are as in :func:`generative_model_from_bidirectional`.
     """
     start = time.monotonic()
-    bidir, build_meta = resolve_bidirectional(
-        machine, reverse_max_states=reverse_max_states, use_ladder=use_ladder, time_budget=time_budget
-    )
+    try:
+        bidir, build_meta = resolve_bidirectional(
+            machine, reverse_max_states=reverse_max_states, use_ladder=use_ladder, time_budget=time_budget
+        )
+    except _BuildExplosionError as exc:
+        return _forward_only_result(
+            exc.forward,
+            exc.meta,
+            explicit=generator_caps,
+            k_max=coverage_k_max,
+            hmm_search=hmm_search,
+            hmm_search_starts=hmm_search_starts,
+            global_bound=global_bound,
+            reproduction_atol=reproduction_atol,
+            time_budget=None if time_budget is None else max(0.0, time_budget - (time.monotonic() - start)),
+            rng=rng,
+        )
     window_lower, window_log = None, []
     if build_meta["bidir_class"] == "truncated":
         stop = None

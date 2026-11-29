@@ -452,7 +452,18 @@ the final heaviest-term bound. Its lower bound is the larger future-window gener
 :math:`L = 2` and 3 (1,000 and 2,000 boxes for the two explicit caps at :math:`L = 2`, 300 and 600 at
 :math:`L = 3`), computed first, with at most 30% of the time budget :cite:`LohrAy2009`.
 :func:`~sofic.generators.generative_search.minimal_wyner_model` reports ``lower`` 0 on a truncated build.
-Machines whose bidirectional build fails still raise.
+
+When the reverse mixed-state presentation does not close (``bidir_class`` ``"explosion"``, after the retry
+ladder), :func:`~sofic.generators.generative_search.generative_model` brackets :math:`C_g` from the forward
+machine alone instead of raising. The lower bound is the same future-window bound, with at most 30% of the
+budget :cite:`LohrAy2009`. The upper bound is the least state entropy among the forward ε-machine and the
+generators of the belief-free HMM search (:func:`~sofic.generators.hmm_search.hmm_generator_search`, at
+:math:`|S^+|` to :math:`|S^+| + 2` states with the rest of the budget split evenly between them; two state counts
+and two starts without a budget), each verified against the forward machine's words. The stages that need the reverse ε-machine are logged as skipped
+(``"needs the reverse ε-machine"``), ``decomposition`` is ``None``, and so are the ``functional``,
+``lifting_residual`` and ``lifted`` entries of ``structure``. Other failed builds still raise, as do
+:func:`~sofic.generators.generative_search.minimal_wyner_model` and
+:func:`~sofic.generators.functional_generators.minimal_functional_generator`.
 
 Supports without 2 × 2 rectangles
 ---------------------------------
