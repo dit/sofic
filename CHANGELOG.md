@@ -79,6 +79,10 @@ brute-force reference or a closed-form value and has a regression test.
   after the HMM search on an exploding build, and on a truncated build in the fifth of the budget the searches now
   leave. The branch and bound of the window length with the larger bound resumes from its open boxes for ten
   times as many, so the bound only rises; resumed, it branches exactly as one longer search would.
+- On six binary 3-state processes whose reverse machines explode at 1,000 states, at 300 s with the default caps
+  and with 1,000 reverse states, every run now ends by 310 s (up to 800 s before) and no bound is worse. One of
+  them certifies in both settings, in 97 s and 91 s, and nine lower bounds rise, seven through the second window
+  pass.
 
 ### Coverage bound: least entropy under the caps
 
