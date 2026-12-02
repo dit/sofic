@@ -408,12 +408,14 @@ def test_separating_optima_and_bilevel_respect_an_expired_deadline(monkeypatch: 
 
     problem = cg._GeneratorProblem(_rll())
     monkeypatch.setattr(cg, "_decompose", recorded)
-    best, optima = cg.separating_optima(problem, starts=500, deadline=time.monotonic(), rng=np.random.default_rng(0))
+    # strictly past: on Windows before Python 3.13 time.monotonic() ticks every 15.6 ms, so "now" may not have passed
+    expired = time.monotonic() - 1.0
+    best, optima = cg.separating_optima(problem, starts=500, deadline=expired, rng=np.random.default_rng(0))
     assert deadlines == [None]
     assert np.isfinite(best) == bool(optima)
     monkeypatch.setattr(cg, "_decompose", real)
     _, optima = cg.separating_optima(problem, starts=5, rng=np.random.default_rng(0))
-    out = cg.bilevel_search(_rll(), optima, deadline=time.monotonic())
+    out = cg.bilevel_search(_rll(), optima, deadline=expired)
     assert len(out) == 1
 
 
