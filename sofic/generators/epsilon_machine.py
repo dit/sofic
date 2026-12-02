@@ -41,12 +41,16 @@ class EpsilonMachine(MealyHMM):
         self._check_unifilar()
 
     @classmethod
-    def from_hmm(cls, hmm: MealyHMM | MooreHMM, *, max_states: int = 10_000) -> EpsilonMachine:
+    def from_hmm(
+        cls, hmm: MealyHMM | MooreHMM, *, max_states: int = 10_000, deadline: float | None = None
+    ) -> EpsilonMachine:
         """Build the ε-machine of ``hmm``'s process.
 
         ``max_states`` caps the mixed-state enumeration used for non-unifilar
         input; exceeding it raises
-        :class:`~sofic.exceptions.MixedStateExplosionError`.
+        :class:`~sofic.exceptions.MixedStateExplosionError`. Past ``deadline`` (a
+        :func:`time.monotonic` value) the enumeration or the minimization stops with
+        :class:`~sofic.exceptions.MixedStateDeadlineError`, also an explosion.
 
         With floating-point probabilities, beliefs within the mixed-state
         tolerance (``rtol=1e-9``, ``atol=1e-12``) are merged. A belief set that
@@ -56,7 +60,7 @@ class EpsilonMachine(MealyHMM):
         """
         from sofic.generators.epsilon_construction import build_epsilon_machine
 
-        return build_epsilon_machine(hmm, max_states=max_states)
+        return build_epsilon_machine(hmm, max_states=max_states, deadline=deadline)
 
     @classmethod
     def from_sequence(
@@ -522,16 +526,17 @@ class EpsilonMachine(MealyHMM):
 
         return wheeler_statistical_complexity(self, **kwargs)
 
-    def cryptic_order(self) -> int | float:
+    def cryptic_order(self, *, deadline: float | None = None) -> int | float:
         """Cryptic order ``k_chi``: retrodiction depth after synchronization.
 
         Distinct from :meth:`crypticity` (``χ = C_μ − E``) and from
         :meth:`~sofic.generators.bidirectional_epsilon_machine.BidirectionalEpsilonMachine.bidirectional_crypticity`
-        (``χ = C± − E``). See James et al., arXiv:1010.5545.
+        (``χ = C± − E``). See James et al., arXiv:1010.5545. Past ``deadline`` (a
+        :func:`time.monotonic` value) it raises :class:`TimeoutError`.
         """
         from sofic.generators.synchronization import cryptic_order_from_graph, graph_from_epsilon_machine
 
-        return cryptic_order_from_graph(graph_from_epsilon_machine(self))
+        return cryptic_order_from_graph(graph_from_epsilon_machine(self), deadline=deadline)
 
     def reset_threshold(self) -> int | float:
         """Reset threshold: shortest synchronizing (reset) word length.

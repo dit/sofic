@@ -67,7 +67,7 @@ def test_ladder_budget_skips_caps_forecast_to_overrun(monkeypatch: pytest.Monkey
     clock = {"now": 0.0}
     attempted: list[int] = []
 
-    def fake_preflight(forward, reverse_max_states):
+    def fake_preflight(forward, reverse_max_states, deadline=None):
         attempted.append(reverse_max_states)
         clock["now"] += 10.0 * (reverse_max_states / 10_000) ** 2
         return bb.BidirPreflightResult("explosion", reverse_max_states=reverse_max_states), None
@@ -94,7 +94,7 @@ def test_ladder_treats_an_oversized_reverse_machine_as_an_explosion(monkeypatch:
 
     huge = SimpleNamespace(reverse_machine=SimpleNamespace(states=lambda: range(5000)))
 
-    def fake_preflight(forward, reverse_max_states):
+    def fake_preflight(forward, reverse_max_states, deadline=None):
         return bb.BidirPreflightResult("truncated", reverse_max_states=reverse_max_states), huge
 
     monkeypatch.setattr(bb, "_preflight", fake_preflight)
@@ -102,6 +102,81 @@ def test_ladder_treats_an_oversized_reverse_machine_as_an_explosion(monkeypatch:
     assert built.bidir is None
     assert built.preflight.bidir_class == "explosion"
     assert "5000 states" in (built.preflight.error or "")
+
+
+def test_the_ladder_does_not_repeat_an_exploded_cap(monkeypatch: pytest.MonkeyPatch) -> None:
+    """After the first build exploded at 10,000 states, the ladder used to build at 10,000 again."""
+    import sofic.generators.bidirectional_build as bb
+
+    attempted: list[int] = []
+
+    def fake_preflight(forward, reverse_max_states, deadline=None):
+        attempted.append(reverse_max_states)
+        return bb.BidirPreflightResult("explosion", reverse_max_states=reverse_max_states), None
+
+    monkeypatch.setattr(bb, "_preflight", fake_preflight)
+    built = bb.try_build_bidirectional(None, use_ladder=True, caps=(10_000, 50_000))
+    assert attempted == [10_000, 50_000]
+    assert built.preflight.reverse_max_states == 50_000
+
+
+def test_the_first_build_stops_at_half_the_budget_and_gets_no_ladder(monkeypatch: pytest.MonkeyPatch) -> None:
+    import sofic.generators.bidirectional_build as bb
+
+    clock = {"now": 100.0}
+    calls: list[tuple[int, float | None]] = []
+
+    def fake_preflight(forward, reverse_max_states, deadline=None):
+        calls.append((reverse_max_states, deadline))
+        clock["now"] = deadline
+        return bb.BidirPreflightResult("explosion", reverse_max_states=reverse_max_states, deadline_reached=True), None
+
+    monkeypatch.setattr(bb, "_preflight", fake_preflight)
+    monkeypatch.setattr(bb.time, "monotonic", lambda: clock["now"])
+    built = bb.try_build_bidirectional(None, use_ladder=True, time_budget=300.0)
+    assert calls == [(10_000, 250.0)]
+    assert built.bidir is None and built.budget_exhausted
+    assert built.preflight.deadline_reached
+
+
+def test_the_ladder_forecasts_from_the_build_that_exploded(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A first build that exploded in 40 s forecasts 1,000 s at 50,000 states, past the 60 s left."""
+    import sofic.generators.bidirectional_build as bb
+
+    clock = {"now": 0.0}
+    attempted: list[int] = []
+
+    def fake_preflight(forward, reverse_max_states, deadline=None):
+        attempted.append(reverse_max_states)
+        clock["now"] += 40.0
+        return bb.BidirPreflightResult("explosion", reverse_max_states=reverse_max_states), None
+
+    monkeypatch.setattr(bb, "_preflight", fake_preflight)
+    monkeypatch.setattr(bb.time, "monotonic", lambda: clock["now"])
+    built = bb.try_build_bidirectional(None, use_ladder=True, caps=(10_000, 50_000), time_budget=100.0)
+    assert attempted == [10_000]
+    assert built.budget_exhausted
+    assert built.preflight.reverse_max_states == 10_000
+
+
+def test_a_build_stopped_at_its_deadline_is_an_explosion() -> None:
+    import time
+
+    built = try_build_bidirectional(_exploding_forward(), time_budget=1e-9)
+    assert built.bidir is None and built.budget_exhausted
+    assert built.preflight.bidir_class == "explosion" and built.preflight.deadline_reached
+    start = time.monotonic()
+    assert try_build_bidirectional(_exploding_forward(), use_ladder=True, time_budget=1e-9).budget_exhausted
+    assert time.monotonic() - start < 5.0
+
+
+def _exploding_forward() -> EpsilonMachine:
+    """n3-t059-d3 of the binary 3-state dataset; its reverse mixed-state presentation passes 1,000 states."""
+    mats = {
+        0: np.array([[0.6326610218842386, 0.0, 0.0], [0.6594864914964855, 0.0, 0.0], [0.0, 0.04355642859348044, 0.0]]),
+        1: np.array([[0.0, 0.3673389781157614, 0.0], [0.0, 0.0, 0.34051350850351453], [0.0, 0.0, 0.9564435714065196]]),
+    }
+    return from_symbol_matrices((0, 1, 2), (0, 1), mats)
 
 
 def test_truncated_reverse_machine_prunes_to_complete_rows() -> None:

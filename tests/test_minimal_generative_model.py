@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib
 import math
+import time
 import warnings
 from itertools import product
 
@@ -220,6 +221,28 @@ def test_auxiliary_state_channel_reports_missing_row_context_without_polishing()
             cutoff=1e-10,
             rng=None,
         )
+
+
+@pytest.mark.parametrize(
+    "optimizer", [mgm_module._optimize_wyner_common_information, mgm_module._optimize_exact_common_information]
+)
+def test_a_dit_optimizer_stops_at_its_deadline(optimizer) -> None:
+    joint = {("A", "D"): 1 / 3, ("B", "C"): 1 / 3, ("B", "D"): 1 / 3}
+    kwargs = {
+        "optimizer": optimizer,
+        "optimizer_name": "test",
+        "bound": None,
+        "niter": 3,
+        "maxiter": 1000,
+        "polish": 1e-8,
+        "backend": "numpy",
+        "cutoff": 1e-10,
+        "rng": np.random.default_rng(0),
+    }
+    with pytest.raises(TimeoutError, match="deadline"):
+        _auxiliary_state_channel(joint, deadline=time.monotonic() - 1.0, **kwargs)
+    channel, _ = _auxiliary_state_channel(joint, deadline=time.monotonic() + 600.0, **kwargs)
+    assert set(channel) == set(joint)
 
 
 def test_model_from_channel_keeps_outgoing_probabilities_for_rare_active_states():

@@ -124,6 +124,22 @@ def test_theorem_class_identity_and_equal_cryptic_orders(name, seed) -> None:
     assert all((max(plus, minus) < 1e-10) == (length >= kappa_plus) for length, plus, minus in ladder)
 
 
+def test_the_persistent_criteria_stop_at_an_expired_deadline() -> None:
+    import time
+
+    from sofic.examples.epsilon_machines import restricted_golden_mean
+    from sofic.generators.generative_search import _cryptic_orders, resolve_bidirectional
+
+    machine = restricted_golden_mean(2)
+    bidir = resolve_bidirectional(machine)[0]
+    past = time.monotonic() - 1.0
+    assert _cryptic_orders(bidir, deadline=past) is None
+    assert _cryptic_orders(bidir, deadline=time.monotonic() + 60.0) == _cryptic_orders(bidir) == (2, 2)
+    problem = _problem(machine)
+    assert [row[0] for row in sg._block_persistent_crypticities(problem, deadline=past)] == [1]
+    assert [row[0] for row in sg._block_persistent_crypticities(problem)] == [1, 2]
+
+
 @settings(max_examples=12, deadline=None, suppress_health_check=[HealthCheck.too_slow])
 @given(st.sampled_from(_KAPPA_LE_1), st.integers(0, 2**32 - 1))
 def test_theorem_generator_generates(name, seed) -> None:

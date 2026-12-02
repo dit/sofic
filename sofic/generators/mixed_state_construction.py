@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import bisect
+import time
 from collections import deque
 from collections.abc import Hashable, Mapping, Sequence
 from typing import Any
 
 import numpy as np
 
-from sofic.exceptions import MixedStateExplosionError
+from sofic.exceptions import MixedStateDeadlineError, MixedStateExplosionError
 from sofic.generators.base import HiddenMarkovModel
 from sofic.generators.matrices import start_vector, symbol_matrices
 from sofic.generators.mealy import MealyHMM
@@ -33,6 +34,13 @@ from sofic.graph import ATTR_EMISSION, ATTR_PROB, TransitionGraph
 # Covers the numeric tolerance of :func:`~sofic.generators.prob.probs_equal`
 # (``PROBS_EQUAL_ATOL``, ``PROBS_EQUAL_RTOL``) on the projected belief key.
 _NUMERIC_WINDOW = 1e-9
+
+
+def _check_build_deadline(deadline: float | None, what: str) -> None:
+    """Raise :class:`~sofic.exceptions.MixedStateDeadlineError` once ``deadline`` (a :func:`time.monotonic` value)
+    has passed."""
+    if deadline is not None and time.monotonic() > deadline:
+        raise MixedStateDeadlineError(f"{what} reached its deadline")
 
 
 def _terminal_recurrent_states(graph: TransitionGraph) -> frozenset[Any]:
@@ -64,6 +72,7 @@ def build_mixed_state_presentation(
     *,
     initial_mixed_state: MixedState | Mapping[Hashable, Any] | Sequence[Any] | None = None,
     max_states: int = 10_000,
+    deadline: float | None = None,
 ) -> MixedStatePresentation:
     """Enumerate the mixed-state presentation of ``hmm``.
 
@@ -79,6 +88,10 @@ def build_mixed_state_presentation(
     max_states
         Safety cap on enumerated beliefs (symbolic machines can otherwise grow
         without bound when successor beliefs fail to identify).
+    deadline
+        A :func:`time.monotonic` value, checked before each belief is expanded; past it the
+        enumeration stops with :class:`~sofic.exceptions.MixedStateDeadlineError`, a
+        :class:`~sofic.exceptions.MixedStateExplosionError`.
     """
     if isinstance(hmm, MixedStatePresentation):
         raise TypeError("cannot build a mixed-state presentation from another mixed-state presentation")
@@ -171,6 +184,10 @@ def build_mixed_state_presentation(
     register(eta0)
 
     while queue:
+        if deadline is not None and time.monotonic() > deadline:
+            raise MixedStateDeadlineError(
+                f"mixed-state presentation reached its deadline with {len(unique)} beliefs and {len(queue)} unexpanded"
+            )
         eta = queue.popleft()
         row = eta.as_array()
         for symbol in symbols:

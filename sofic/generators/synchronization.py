@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import bisect
 import math
+import time
 from collections.abc import Hashable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
@@ -72,27 +73,34 @@ def labeled_graph_of(graph: TopologicalUnifilarGraph) -> LabeledGraph:
     )
 
 
-def power_automaton(graph: TopologicalUnifilarGraph) -> PowerAutomaton:
+def power_automaton(graph: TopologicalUnifilarGraph, *, deadline: float | None = None) -> PowerAutomaton:
     """Build the power automaton by subset construction from the full state set.
 
     When ``graph`` is Wheeler the construction runs over co-lex *intervals*
     instead of arbitrary subsets. Path coherence guarantees the two agree
     :cite:`Gagie2017`, but the interval form visits at most ``n(n+1)/2`` states
     and steps in ``O(log n)`` rather than ``O(n)``, so the synchronization
-    orders built on top of it stay polynomial.
+    orders built on top of it stay polynomial. Past ``deadline`` (a
+    :func:`time.monotonic` value) the construction raises :class:`TimeoutError`.
     """
     order = wheeler_order_of_graph(labeled_graph_of(graph))
     if order is not None:
-        return _interval_power_automaton(graph, order)
-    return _subset_power_automaton(graph)
+        return _interval_power_automaton(graph, order, deadline)
+    return _subset_power_automaton(graph, deadline)
 
 
-def _subset_power_automaton(graph: TopologicalUnifilarGraph) -> PowerAutomaton:
+def _check_deadline(deadline: float | None, what: str) -> None:
+    if deadline is not None and time.monotonic() > deadline:
+        raise TimeoutError(f"{what} reached its deadline")
+
+
+def _subset_power_automaton(graph: TopologicalUnifilarGraph, deadline: float | None = None) -> PowerAutomaton:
     start = frozenset(graph.states)
     pa = PowerAutomaton(graph=graph, start=start)
     queue = [start]
     seen = {start}
     while queue:
+        _check_deadline(deadline, "power automaton")
         current = queue.pop(0)
         pa.transitions.setdefault(current, {})
         for symbol in sorted(graph.alphabet, key=repr):
@@ -106,7 +114,9 @@ def _subset_power_automaton(graph: TopologicalUnifilarGraph) -> PowerAutomaton:
     return pa
 
 
-def _interval_power_automaton(graph: TopologicalUnifilarGraph, order: WheelerOrder) -> PowerAutomaton:
+def _interval_power_automaton(
+    graph: TopologicalUnifilarGraph, order: WheelerOrder, deadline: float | None = None
+) -> PowerAutomaton:
     """Subset construction restricted to intervals of a Wheeler order.
 
     Axiom two makes the target rank non-decreasing in the source rank for each
@@ -142,6 +152,7 @@ def _interval_power_automaton(graph: TopologicalUnifilarGraph, order: WheelerOrd
     queue = [start]
     seen = {start}
     while queue:
+        _check_deadline(deadline, "power automaton")
         current = queue.pop(0)
         out_map = pa.transitions.setdefault(as_subset(current), {})
         for symbol in sorted(graph.alphabet, key=repr):
@@ -293,7 +304,7 @@ def shortest_synchronizing_word_from_graph(
     return word
 
 
-def _mergeable_pairs(graph: TopologicalUnifilarGraph) -> set[frozenset[Hashable]]:
+def _mergeable_pairs(graph: TopologicalUnifilarGraph, deadline: float | None = None) -> set[frozenset[Hashable]]:
     """Return the distinct state pairs that some common word drives to one state.
 
     Seeded by pairs with a shared successor on one symbol, then closed under
@@ -303,6 +314,7 @@ def _mergeable_pairs(graph: TopologicalUnifilarGraph) -> set[frozenset[Hashable]
     predecessors: dict[frozenset[Hashable], set[frozenset[Hashable]]] = {}
     mergeable: set[frozenset[Hashable]] = set()
     for index, left in enumerate(states):
+        _check_deadline(deadline, "mergeable pairs")
         for right in states[index + 1 :]:
             pair = frozenset((left, right))
             for symbol in graph.alphabet:
@@ -315,6 +327,7 @@ def _mergeable_pairs(graph: TopologicalUnifilarGraph) -> set[frozenset[Hashable]
                     predecessors.setdefault(frozenset((left_next, right_next)), set()).add(pair)
     queue = list(mergeable)
     while queue:
+        _check_deadline(deadline, "mergeable pairs")
         for pair in predecessors.get(queue.pop(), ()):
             if pair not in mergeable:
                 mergeable.add(pair)
@@ -322,7 +335,7 @@ def _mergeable_pairs(graph: TopologicalUnifilarGraph) -> set[frozenset[Hashable]
     return mergeable
 
 
-def cryptic_order_from_graph(graph: TopologicalUnifilarGraph) -> int | float:
+def cryptic_order_from_graph(graph: TopologicalUnifilarGraph, *, deadline: float | None = None) -> int | float:
     """Cryptic order ``k_chi = min{k : H[S_k | X_{0:inf}] = 0}`` :cite:`James2010`.
 
     Two distinct states remain confusable given the entire future with positive
@@ -333,10 +346,12 @@ def cryptic_order_from_graph(graph: TopologicalUnifilarGraph) -> int | float:
     ``k_chi`` is one more than the longest path from the full-support start
     through ambiguous states (``math.inf`` when such a path can cycle). Since
     every non-singleton is transient, ``k_chi`` never exceeds the Markov order.
+    Past ``deadline`` (a :func:`time.monotonic` value) the pair search and the
+    power automaton raise :class:`TimeoutError`.
     """
     if not graph.states:
         return 0
-    mergeable = _mergeable_pairs(graph)
+    mergeable = _mergeable_pairs(graph, deadline)
 
     def ambiguous(pa_state: frozenset[Hashable]) -> bool:
         members = sorted(pa_state, key=repr)
@@ -346,7 +361,7 @@ def cryptic_order_from_graph(graph: TopologicalUnifilarGraph) -> int | float:
             for right in members[index + 1 :]
         )
 
-    pa = power_automaton(graph)
+    pa = power_automaton(graph, deadline=deadline)
     if not ambiguous(pa.start):
         return 0
     digraph = nx.DiGraph()

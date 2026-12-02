@@ -257,10 +257,12 @@ def _unconstrained_channel(
     backend: str,
     cutoff: float,
     rng: np.random.Generator,
+    deadline: float | None = None,
 ) -> np.ndarray | None:
     """Channel of the ordinary (dit) Wyner or exact optimum, as a start; ``None`` if that optimizer fails.
 
-    Pairs of ``problem`` that ``joint`` leaves out (below a mass cutoff) get the channel's state marginal.
+    Pairs of ``problem`` that ``joint`` leaves out (below a mass cutoff) get the channel's state marginal. Past
+    ``deadline`` (a :func:`time.monotonic` value) the optimizer stops with :class:`TimeoutError`.
     """
     optimizer = _optimize_wyner_common_information if kind == "wyner" else _optimize_exact_common_information
     try:
@@ -275,6 +277,7 @@ def _unconstrained_channel(
             backend=backend,
             cutoff=cutoff,
             rng=rng,
+            deadline=deadline,
         )
     except StochasticValidationError:
         return None
@@ -391,8 +394,9 @@ def lifted_model(
 ) -> WynerGenerativeModel | MinimalGenerativeModel:
     """Lifted Wyner (``objective="wyner"``) or exact (``"exact"``) generative model; see the module docstring.
 
-    Backs ``wyner_generative_model`` and ``minimal_generative_model``. No start, dit run or refinement begins
-    after ``deadline`` (:func:`time.monotonic`); the ε-machine channels always lift, so a model is still returned.
+    Backs ``wyner_generative_model`` and ``minimal_generative_model``. No start or refinement begins after
+    ``deadline`` (:func:`time.monotonic`), and the dit run stops at it; the ε-machine channels always lift, so a
+    model is still returned.
     """
     if cutoff < 0.0:
         raise ValueError("cutoff must be nonnegative")
@@ -410,21 +414,25 @@ def lifted_model(
         value, residual = _entropy_bits(problem.p), 0.0
     else:
         rng = rng or np.random.default_rng()
-        unconstrained = (
-            None
-            if deadline is not None and time.monotonic() >= deadline
-            else _unconstrained_channel(
-                problem,
-                joint,
-                objective,
-                niter=niter,
-                maxiter=maxiter,
-                polish=polish,
-                backend=backend,
-                cutoff=cutoff,
-                rng=rng,
+        try:
+            unconstrained = (
+                None
+                if deadline is not None and time.monotonic() >= deadline
+                else _unconstrained_channel(
+                    problem,
+                    joint,
+                    objective,
+                    niter=niter,
+                    maxiter=maxiter,
+                    polish=polish,
+                    backend=backend,
+                    cutoff=cutoff,
+                    rng=rng,
+                    deadline=deadline,
+                )
             )
-        )
+        except TimeoutError:
+            unconstrained = None
         k = int(bound) if bound is not None else len(problem.pairs)
         refined, candidates = _optimize(
             problem, objective, k, starts, maxiter, markov_atol / 2, rng, [], deadline=deadline

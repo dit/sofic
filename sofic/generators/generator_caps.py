@@ -281,7 +281,10 @@ def _tighten(lo: np.ndarray, hi: np.ndarray) -> tuple[np.ndarray, np.ndarray] | 
 
 
 def _branch_and_bound(
-    relaxation: _HeaviestStatesRelaxation, max_nodes: int, deadline: float | None = None
+    relaxation: _HeaviestStatesRelaxation,
+    max_nodes: int,
+    deadline: float | None = None,
+    leaves: list[tuple[float, Boxes, Path]] | None = None,
 ) -> tuple[list[tuple[float, Boxes, Path]], list[tuple[Boxes, Path]]]:
     """Best-first branching over belief boxes.
 
@@ -290,6 +293,9 @@ def _branch_and_bound(
     by :func:`_tighten` miss the simplex, so the open and infeasible leaves cover every generator.
     With a ``deadline`` each child LP is also limited to the time left, since a single degenerate LP can
     otherwise run far past it; a cut-off LP keeps its parent's bound. The root LP always runs to the end.
+    ``leaves``, the open leaves of an earlier call on the same relaxation, resumes that search for
+    ``max_nodes`` more nodes instead of starting at the root (its infeasible leaves are not returned again);
+    without deadlines, ``n`` nodes and then ``m`` more branch exactly as ``n + m`` nodes.
     """
     k = relaxation.k
     root = _root(relaxation)
@@ -297,12 +303,16 @@ def _branch_and_bound(
     def left() -> float | None:
         return None if deadline is None else deadline - time.monotonic()
 
-    first = relaxation.bound(root)
-    if first is None:
-        return [], [(root, ())]
-    heap: list[tuple[float, int, Boxes, Path]] = [(-first, 0, root, ())]
+    if leaves is None:
+        first = relaxation.bound(root)
+        if first is None:
+            return [], [(root, ())]
+        heap: list[tuple[float, int, Boxes, Path]] = [(-first, 0, root, ())]
+    else:
+        heap = [(-bound, i, boxes, path) for i, (bound, boxes, path) in enumerate(leaves)]
+        heapq.heapify(heap)
     infeasible: list[tuple[Boxes, Path]] = []
-    order = itertools.count(1)
+    order = itertools.count(len(heap))
     nodes = 0
     while heap and nodes < max_nodes and (deadline is None or time.monotonic() < deadline):
         bound, _, boxes, path = heapq.heappop(heap)
@@ -322,6 +332,8 @@ def _branch_and_bound(
                 infeasible.append((child, child_path))
             else:
                 heapq.heappush(heap, (-min(-bound, value), next(order), child, child_path))
+    # in pop order, so a search resumed from these leaves breaks ties as this one would have
+    heap.sort(key=lambda entry: entry[:2])
     return [(-b, boxes, path) for b, _, boxes, path in heap], infeasible
 
 
@@ -525,22 +537,40 @@ def generator_coverage_bound(
     every cap stays valid, only looser.
     """
     problem = bidir if isinstance(bidir, _GeneratorProblem) else _GeneratorProblem(bidir)
+    return _resumable_coverage_bound(problem, k_max=k_max, explicit=explicit, max_nodes=max_nodes, deadline=deadline)[0]
+
+
+def _resumable_coverage_bound(
+    problem: _GeneratorProblem,
+    *,
+    k_max: int,
+    explicit: int,
+    max_nodes: tuple[int, ...],
+    deadline: float | None,
+    leaves: dict[int, list[tuple[float, Boxes, Path]]] | None = None,
+) -> tuple[CoverageLowerResult, dict[int, list[tuple[float, Boxes, Path]]]]:
+    """:func:`generator_coverage_bound` with the open leaves of each explicit cap's branch and bound; ``leaves``
+    from an earlier call on the same problem resumes those searches, each for its ``max_nodes`` more nodes."""
     P = problem.lifted.plus.T @ (problem.p_pair[:, None] * problem.lifted.minus)
     k_used = max(1, min(int(k_max), *P.shape))
     caps = list(mu_caps(P, k=k_used)[0])
     n_explicit = min(explicit, k_used)
+    open_leaves: dict[int, list[tuple[float, Boxes, Path]]] = {}
     for j in range(1, n_explicit + 1):
         budget = max_nodes[min(j, len(max_nodes)) - 1]
         stop = None
         if deadline is not None:
             now = time.monotonic()
             stop = now + max(0.0, deadline - now) / (n_explicit - j + 1)
-        caps[j - 1] = min(caps[j - 1], generator_weight_cap(problem, j, max_nodes=budget, deadline=stop))
+        resume = None if leaves is None else leaves.get(j)
+        open_leaves[j], _ = _branch_and_bound(_HeaviestStatesRelaxation(problem, j), budget, stop, resume)
+        cap = min(1.0, max((leaf[0] for leaf in open_leaves[j]), default=0.0) + _LP_SLACK)
+        caps[j - 1] = min(caps[j - 1], cap)
     for j in range(1, k_used):
         caps[j] = min(caps[j], caps[j - 1] + caps[0])
     for j in range(k_used - 2, -1, -1):
         caps[j] = min(caps[j], caps[j + 1])
-    return CoverageLowerResult(coverage_entropy_lower(caps), tuple(caps), True, caps[0], k_used)
+    return CoverageLowerResult(coverage_entropy_lower(caps), tuple(caps), True, caps[0], k_used), open_leaves
 
 
 __all__ = [

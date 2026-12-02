@@ -144,6 +144,15 @@ def test_restricted_golden_mean_cryptic_order(k: int):
     assert eps.markov_order() == k
 
 
+def test_cryptic_order_stops_at_its_deadline():
+    import time
+
+    eps = restricted_golden_mean(3)
+    with pytest.raises(TimeoutError, match="deadline"):
+        eps.cryptic_order(deadline=time.monotonic() - 1.0)
+    assert eps.cryptic_order(deadline=time.monotonic() + 60.0) == 3
+
+
 def test_phase_slip_backtrack_markov_order():
     eps = phase_slip_backtrack()
     assert eps.markov_order() == math.inf

@@ -174,12 +174,14 @@ class MealyHMM(HiddenMarkovModel):
         *,
         initial_mixed_state: MixedState | Mapping[Hashable, float] | Sequence[float] | None = None,
         max_states: int = 10_000,
+        deadline: float | None = None,
     ) -> MixedStatePresentation:
-        """Build the mixed-state presentation (observer belief dynamics)."""
+        """Build the mixed-state presentation (observer belief dynamics); ``max_states`` and ``deadline`` are
+        as in :func:`~sofic.generators.mixed_state_construction.build_mixed_state_presentation`."""
         from sofic.generators.mixed_state import MixedStatePresentation
 
         return MixedStatePresentation.from_presentation(
-            self, initial_mixed_state=initial_mixed_state, max_states=max_states
+            self, initial_mixed_state=initial_mixed_state, max_states=max_states, deadline=deadline
         )
 
     def to_edge_machine(self, iterations: int = 1, style: int = 0) -> MealyHMM:

@@ -29,6 +29,15 @@ class MixedStateExplosionError(StochasticValidationError):
     """
 
 
+class MixedStateDeadlineError(MixedStateExplosionError):
+    """Raised when a mixed-state presentation, or an ε-machine or bidirectional machine built from one, reaches
+    its ``deadline`` before it is finished.
+
+    Callers that handle :class:`MixedStateExplosionError` treat it as an explosion: the construction did
+    not finish within the time it was given.
+    """
+
+
 class UnifilarityError(SoficValidationError):
     """Raised when a unifilarity invariant is violated."""
 

@@ -11,6 +11,7 @@ import numpy as np
 from sofic.exceptions import StochasticValidationError
 from sofic.generators.bidirectional_epsilon_machine import BidirectionalEpsilonMachine
 from sofic.generators.epsilon_machine import EpsilonMachine
+from sofic.generators.mixed_state_construction import _check_build_deadline
 from sofic.generators.prob import (
     as_prob,
     has_symbolic,
@@ -35,18 +36,25 @@ from sofic.states import next_sequential_label_index, sequential_labels
 def build_bidirectional_epsilon_machine(
     forward: EpsilonMachine,
     reverse: EpsilonMachine,
+    *,
+    deadline: float | None = None,
 ) -> BidirectionalEpsilonMachine:
-    """Build M± from forward and reverse ε-machines via Eq. (15)."""
+    """Build M± from forward and reverse ε-machines via Eq. (15).
+
+    Past ``deadline`` (a :func:`time.monotonic` value) the construction stops with
+    :class:`~sofic.exceptions.MixedStateDeadlineError`.
+    """
     if forward.observation_alphabet != reverse.observation_alphabet:
         raise StochasticValidationError("forward and reverse observation alphabets must match")
 
     reverse = _relabel_collision_free(reverse, forward)
     rev_time = time_reverse_stochastic(reverse)
     compatible = _compatible_pairs(forward, reverse)
-    graph = _build_eq15_graph(forward, rev_time, sources=compatible)
-    graph, initial = _prune_to_stationary_support(graph, forward, reverse)
+    graph = _build_eq15_graph(forward, rev_time, sources=compatible, deadline=deadline)
+    graph, initial = _prune_to_stationary_support(graph, forward, reverse, deadline=deadline)
     if not initial:
         raise StochasticValidationError("bidirectional machine has empty joint support")
+    _check_build_deadline(deadline, "bidirectional construction")
 
     bidir = BidirectionalEpsilonMachine(
         graph=graph,
@@ -66,6 +74,7 @@ def _build_eq15_graph(
     rev_time: EpsilonMachine,
     *,
     sources: set[tuple[Hashable, Hashable]] | None = None,
+    deadline: float | None = None,
 ) -> TransitionGraph:
     """Build the provisional Eq. (15) graph before pruning transient joint states."""
     reverse_states = sorted(rev_time.states(), key=repr)
@@ -76,6 +85,7 @@ def _build_eq15_graph(
             source = (alpha, gamma)
             if sources is not None and source not in sources:
                 continue
+            _check_build_deadline(deadline, "bidirectional construction")
             for transition in forward.graph.out_transitions(alpha):
                 symbol = transition.data.get(ATTR_EMISSION)
                 prob_forward = as_prob(transition.data.get(ATTR_PROB, 0.0))
@@ -167,17 +177,20 @@ def _prune_to_stationary_support(
     reverse: EpsilonMachine,
     *,
     tol: float = 1e-12,
+    deadline: float | None = None,
 ) -> tuple[TransitionGraph, dict[tuple[Hashable, Hashable], Any]]:
     """Drop transient joint states and return a margin-matching stationary joint π."""
     states = list(graph.states())
     if not states:
         return graph, {}
 
+    _check_build_deadline(deadline, "bidirectional construction")
     keep = _recurrent_support(graph) or set(states)
     trimmed = _restrict_graph(graph, keep)
     # Dropping states outside the stationary support can leave others with incomplete rows, and
     # dropping those changes the support, so alternate the two until neither removes anything.
     for _ in range(len(states) + 1):
+        _check_build_deadline(deadline, "bidirectional construction")
         initial = _joint_pi_minimum_support(trimmed, forward, reverse, tol=tol)
         if not initial:
             return trimmed, {}
@@ -535,14 +548,16 @@ def _validate_bidirectional_anatomy(bidir: BidirectionalEpsilonMachine, *, tol: 
                 )
 
 
-def infer_reverse_epsilon_machine(forward: EpsilonMachine, *, max_states: int = 10_000) -> EpsilonMachine:
+def infer_reverse_epsilon_machine(
+    forward: EpsilonMachine, *, max_states: int = 10_000, deadline: float | None = None
+) -> EpsilonMachine:
     """Infer a reverse ε-machine presentation for bidirectional construction.
 
     Time-reverses ``forward``, then builds the generator ε-machine via MSP and
-    probabilistic state merging (:meth:`EpsilonMachine.from_hmm`).
+    probabilistic state merging (:meth:`EpsilonMachine.from_hmm`, which takes ``max_states`` and ``deadline``).
     """
     rev_hmm = time_reverse_stochastic(forward)
-    reverse = EpsilonMachine.from_hmm(rev_hmm, max_states=max_states)
+    reverse = EpsilonMachine.from_hmm(rev_hmm, max_states=max_states, deadline=deadline)
     warn_if_reverse_truncated(forward)
     return _relabel_collision_free(reverse, forward)
 

@@ -123,6 +123,18 @@ def test_expired_deadline_still_gives_a_valid_cap() -> None:
     assert cov.value <= 1.5 + 1e-6
 
 
+def test_a_resumed_coverage_bound_branches_as_one_search() -> None:
+    from sofic.generators.generator_caps import _resumable_coverage_bound
+
+    problem = cg._GeneratorProblem(_survey_machine())
+    kwargs = {"k_max": 8, "explicit": 2, "deadline": None}
+    first, leaves = _resumable_coverage_bound(problem, max_nodes=(40, 80), **kwargs)
+    resumed, _ = _resumable_coverage_bound(problem, max_nodes=(80, 160), leaves=leaves, **kwargs)
+    whole = generator_coverage_bound(problem, explicit=2, max_nodes=(120, 240))
+    assert first.value < resumed.value
+    assert resumed.caps == whole.caps and resumed.value == whole.value
+
+
 def test_child_lps_get_the_time_left_and_keep_the_parent_bound(monkeypatch: pytest.MonkeyPatch) -> None:
     """With a deadline, a child LP that HiGHS stops at its time limit keeps the parent's bound."""
     import time

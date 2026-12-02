@@ -243,14 +243,24 @@ drawing its states independently at both ends of each bidirectional edge also ge
 coupled generators such as the interleaved product flag do not.
 
 With ``time_budget`` every stage gets a share of the time left and stops at its deadline; the stages from
-the simplex-chain search on, except the final generator heaviest-term bound, stop a fifth of the budget
-early, so that this bound keeps that time, and the stages before them share the whole budget. The universal
-coupled search (:func:`~sofic.generators.universal_optimizer.universal_generative_optimizer`) builds no seeds
-and tries no larger :math:`k` once its deadline passes; inside it, the coupled search stops every start but the
-ε-machine seed at the deadline, and that seed runs to the end so that some generator can be verified. The
-lifted channel stage begins no start, dit run or refinement after its deadline, and the targeted line-split
-search stops its running local search there and polishes only the best decomposition it has. Those polishes,
-the ε-machine seed, an optimizer iteration or a linear program can still carry a run past its budget.
+the simplex-chain search on, except the final generator heaviest-term bound (on a truncated build, the second
+future-window pass below), stop a fifth of the budget early, so that this bound keeps that time, and the
+stages before them share the whole budget. The bidirectional build counts against the budget. The first
+build stops at half of it, checked in the mixed-state enumeration, the ε-machine minimization and the
+bidirectional construction; a build stopped there counts as an explosion, so the forward-only bracket below
+gets the rest. The retry ladder skips the caps up to one that has exploded and stops at the end of the
+budget. The persistent criteria (the cryptic orders and the block persistent crypticities) get a tenth of
+the time left, past which the cryptic orders are unknown. Of the candidate machines the ε-machine is always
+offered, so the bracket keeps an upper bound at any budget, and the other four only while time is left;
+simplex chains no lighter than the ε-machine are not offered. The exact common information search (:func:`~sofic.generators.coupled_generators.separating_optima`) runs its
+first start to the end; no later start begins after its deadline, and one in progress stops at it. The
+universal coupled search (:func:`~sofic.generators.universal_optimizer.universal_generative_optimizer`)
+builds no seeds and tries no larger :math:`k` once its deadline passes; inside it, the coupled search stops
+every start but the ε-machine seed at the deadline, and that seed runs to the end so that some generator can
+be verified. The lifted channel stage begins no start or refinement after its deadline, and its dit run stops
+there, as do the dit fallbacks of the exact stage; the targeted line-split search stops its running local
+search there and polishes only the best decomposition it has. Those polishes, the ε-machine seed, the first
+exact start, an optimizer iteration or a linear program can still carry a run past its budget.
 
 The coupled searches parameterize states by their causal-state beliefs :math:`(Q_w, R_w)`, which favours
 generators whose states' pasts and futures are belief-mixtures of the causal states'. Some processes have
@@ -447,16 +457,21 @@ mixed states merge within numerical tolerance, and the build is a finite truncat
 are verified against the forward machine's words, so the upper bound holds for the process, but the excess
 entropy, the support-type, flow and coverage bounds, SCIP's dual bound on the exact path, the heaviest-term
 bounds and the restricted global bound would bound the truncation, not the process.
-:func:`~sofic.generators.generative_search.generative_model` therefore skips them, and keeps no budget for
-the final heaviest-term bound. Its lower bound is the larger future-window generator coverage bound at
+:func:`~sofic.generators.generative_search.generative_model` therefore skips them, including the final
+heaviest-term bound. Its lower bound is the larger future-window generator coverage bound at
 :math:`L = 2` and 3 (1,000 and 2,000 boxes for the two explicit caps at :math:`L = 2`, 300 and 600 at
-:math:`L = 3`), computed first, with at most 30% of the time budget :cite:`LohrAy2009`.
+:math:`L = 3`), computed first, with at most 30% of the time budget :cite:`LohrAy2009`. With a budget the
+searches stop a fifth of it early, and when the bracket is still open the time left goes to a second pass:
+the branch and bound of the window length with the larger bound resumes from its open boxes, for ten times
+as many, so the bound only rises.
 :func:`~sofic.generators.generative_search.minimal_wyner_model` reports ``lower`` 0 on a truncated build.
 
 When the reverse mixed-state presentation does not close (``bidir_class`` ``"explosion"``, after the retry
-ladder), :func:`~sofic.generators.generative_search.generative_model` brackets :math:`C_g` from the forward
+ladder), or with a budget the first build does not finish within half of it,
+:func:`~sofic.generators.generative_search.generative_model` brackets :math:`C_g` from the forward
 machine alone instead of raising. The lower bound is the same future-window bound, with at most 30% of the
-budget :cite:`LohrAy2009`. The upper bound is the least state entropy among the forward ε-machine and the
+budget :cite:`LohrAy2009`, and the same second pass on the time the HMM search leaves when the bracket is
+still open. The upper bound is the least state entropy among the forward ε-machine and the
 generators of the belief-free HMM search (:func:`~sofic.generators.hmm_search.hmm_generator_search`, at
 :math:`|S^+|` to :math:`|S^+| + 2` states with the rest of the budget split evenly between them; two state counts
 and two starts without a budget), each verified against the forward machine's words. The stages that need the reverse ε-machine are logged as skipped
