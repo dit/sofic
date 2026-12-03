@@ -13,11 +13,12 @@ from typing import Any
 
 import numpy as np
 
-from sofic.exceptions import MixedStateExplosionError, StochasticValidationError
+from sofic.exceptions import MixedStateDeadlineError, MixedStateExplosionError, StochasticValidationError
 from sofic.generators.base import HiddenMarkovModel
 from sofic.generators.epsilon_machine import EpsilonMachine
 from sofic.generators.mealy import MealyHMM
 from sofic.generators.mixed_state import MixedState, MixedStatePresentation
+from sofic.generators.mixed_state_construction import _check_build_deadline
 from sofic.generators.prob import (
     array_sum,
     as_prob,
@@ -38,32 +39,40 @@ _SUPPORT_ATOL = 1e-8
 _LIMIT_VERIFY_ATOL = 1e-9
 
 
-def build_epsilon_machine(hmm: HiddenMarkovModel, *, max_states: int = 10_000) -> EpsilonMachine:
+def build_epsilon_machine(
+    hmm: HiddenMarkovModel, *, max_states: int = 10_000, deadline: float | None = None
+) -> EpsilonMachine:
+    """The ε-machine of ``hmm``'s process; past ``deadline`` (a :func:`time.monotonic` value) every step stops with
+    :class:`~sofic.exceptions.MixedStateDeadlineError`."""
     hmm = hmm.to_mealy()
     try:
-        presentation = _unifilar_presentation(hmm, max_states=max_states)
+        presentation = _unifilar_presentation(hmm, max_states=max_states, deadline=deadline)
+    except MixedStateDeadlineError:
+        raise
     except MixedStateExplosionError:
-        limit = _limit_machine(hmm, _filtered_belief(hmm), max_states=max(64, max_states // 10))
+        limit = _limit_machine(hmm, _filtered_belief(hmm), max_states=max(64, max_states // 10), deadline=deadline)
         if limit is None:
             raise
         return limit
-    machine = _minimize(presentation, constraints=getattr(hmm, "symbol_constraints", None))
+    machine = _minimize(presentation, constraints=getattr(hmm, "symbol_constraints", None), deadline=deadline)
+    _check_build_deadline(deadline, "ε-machine construction")
     seed = _boundary_belief(presentation)
     if seed is None:
         return machine
-    limit = _limit_machine(hmm, seed, max_states=len(list(presentation.states())) - 1)
+    limit = _limit_machine(hmm, seed, max_states=len(list(presentation.states())) - 1, deadline=deadline)
     if limit is None or len(list(limit.states())) >= len(list(machine.states())):
         return machine
     return limit
 
 
-def _minimize(presentation: MealyHMM, *, constraints: Any = None) -> EpsilonMachine:
+def _minimize(presentation: MealyHMM, *, constraints: Any = None, deadline: float | None = None) -> EpsilonMachine:
+    _check_build_deadline(deadline, "ε-machine minimization")
     stationary = presentation.stationary_distribution()
     if is_zero(array_sum(stationary)):
         raise StochasticValidationError("generator must have a stationary distribution")
 
     constraints = getattr(presentation, "symbol_constraints", None) or constraints
-    partitions = _refine_probabilistic_partitions(presentation, constraints=constraints)
+    partitions = _refine_probabilistic_partitions(presentation, constraints=constraints, deadline=deadline)
     return _quotient_machine(presentation, partitions, stationary, constraints=constraints)
 
 
@@ -102,7 +111,9 @@ def _filtered_belief(hmm: MealyHMM, *, length: int = 4096) -> np.ndarray | None:
     return belief
 
 
-def _limit_machine(hmm: MealyHMM, seed: np.ndarray | None, *, max_states: int) -> EpsilonMachine | None:
+def _limit_machine(
+    hmm: MealyHMM, seed: np.ndarray | None, *, max_states: int, deadline: float | None = None
+) -> EpsilonMachine | None:
     """The ε-machine generated from a limit belief, if it is finite and generates ``hmm``'s process.
 
     ``seed`` approximates a causal state of a process that synchronizes only asymptotically; entries
@@ -120,21 +131,25 @@ def _limit_machine(hmm: MealyHMM, seed: np.ndarray | None, *, max_states: int) -
 
     try:
         limit = build_mixed_state_presentation(
-            hmm, initial_mixed_state=MixedState.from_vector(seed), max_states=max(1, max_states)
+            hmm, initial_mixed_state=MixedState.from_vector(seed), max_states=max(1, max_states), deadline=deadline
         )
+    except MixedStateDeadlineError:
+        raise
     except MixedStateExplosionError:
         return None
-    candidate = _minimize(_unifilar_presentation(limit))
+    candidate = _minimize(_unifilar_presentation(limit, deadline=deadline), deadline=deadline)
+    _check_build_deadline(deadline, "ε-machine construction")
     if _equivalence_error(candidate, hmm) > _LIMIT_VERIFY_ATOL:
         return None
     return candidate
 
 
-def _unifilar_presentation(hmm: MealyHMM, *, max_states: int = 10_000) -> MealyHMM:
+def _unifilar_presentation(hmm: MealyHMM, *, max_states: int = 10_000, deadline: float | None = None) -> MealyHMM:
     """Return a row-unifilar presentation generating the same process."""
     if not hmm.is_unifilar():
-        hmm = hmm.mixed_state_presentation(max_states=max_states)
+        hmm = hmm.mixed_state_presentation(max_states=max_states, deadline=deadline)
     if isinstance(hmm, MixedStatePresentation) and hmm.recurrent_states:
+        _check_build_deadline(deadline, "mixed-state presentation")
         return hmm.to_recurrent()
     return hmm
 
@@ -143,6 +158,7 @@ def _refine_probabilistic_partitions(
     hmm: MealyHMM,
     *,
     constraints: Any = None,
+    deadline: float | None = None,
 ) -> list[set[Any]]:
     """Hopcroft-style refinement on probabilistic transition signatures."""
     partitions: list[set[Any]] = [set(hmm.states())]
@@ -152,6 +168,7 @@ def _refine_probabilistic_partitions(
         state_to_block = _state_to_block_index(partitions)
         new_partitions: list[set[Any]] = []
         for block in partitions:
+            _check_build_deadline(deadline, "ε-machine minimization")
             subblocks = _split_block(hmm, block, state_to_block, constraints=constraints)
             if len(subblocks) > 1:
                 changed = True

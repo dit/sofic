@@ -574,11 +574,14 @@ def lookahead_generator(
     )
 
 
-def _block_persistent_crypticities(problem: _GeneratorProblem, L_max: int = 4, max_size: int = 200_000):
+def _block_persistent_crypticities(
+    problem: _GeneratorProblem, L_max: int = 4, max_size: int = 200_000, deadline: float | None = None
+):
     r"""``[(L, p.chi+, p.chi-)]`` of the block processes :math:`Y_L` for ``L = 1 .. L_max``, from the tensor
     :math:`\Pr(S^-_0, X_{0:L}, S^+_L)`: :math:`p.\chi^+(Y_L) = \H{S^+_L \mid X_{0:}}` and
     :math:`p.\chi^-(Y_L) = \H{S^-_0 \mid X_{:L}}`, both zero exactly from the cryptic order on. Stops once both
-    vanish or the tensor would exceed ``max_size`` entries."""
+    vanish, the tensor would exceed ``max_size`` entries, or ``deadline`` (a :func:`time.monotonic` value) has
+    passed before a length after the first."""
     lif = problem.lifted
     pp = lif.p
     T = lif.edges / np.where(pp > 0, pp, 1.0)[:, None, None]
@@ -587,6 +590,8 @@ def _block_persistent_crypticities(problem: _GeneratorProblem, L_max: int = 4, m
     for L in range(1, L_max + 1):
         if L > 1:
             if cur.size * T.shape[1] > max_size:
+                break
+            if deadline is not None and time.monotonic() > deadline:
                 break
             cur = np.einsum("bwq,qxr->bwxr", cur, T).reshape(cur.shape[0], -1, T.shape[-1])
         J = np.einsum("bwr,ra->bwa", cur, lif.plus)

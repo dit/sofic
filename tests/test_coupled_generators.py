@@ -394,14 +394,59 @@ def test_first_generating_separator_on_golden_mean() -> None:
     assert cg.generator_kernel(problem, hit[1])[0] <= 1e-9
 
 
-def test_separating_optima_and_bilevel_respect_an_expired_deadline() -> None:
+def test_separating_optima_and_bilevel_respect_an_expired_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Past the deadline only the first start runs, whether or not it finds an exact decomposition; the search
+    used to keep starting until one did, and ran 573 s of a 300 s budget on a truncated build."""
     import time
 
+    deadlines: list[float | None] = []
+    real = cg._decompose
+
+    def recorded(*args, **kwargs):
+        deadlines.append(kwargs.get("deadline"))
+        return real(*args, **kwargs)
+
     problem = cg._GeneratorProblem(_rll())
-    best, optima = cg.separating_optima(problem, starts=500, deadline=time.monotonic(), rng=np.random.default_rng(0))
-    assert optima and np.isfinite(best)
-    out = cg.bilevel_search(_rll(), optima, deadline=time.monotonic())
+    monkeypatch.setattr(cg, "_decompose", recorded)
+    # strictly past: on Windows before Python 3.13 time.monotonic() ticks every 15.6 ms, so "now" may not have passed
+    expired = time.monotonic() - 1.0
+    best, optima = cg.separating_optima(problem, starts=500, deadline=expired, rng=np.random.default_rng(0))
+    assert deadlines == [None]
+    assert np.isfinite(best) == bool(optima)
+    monkeypatch.setattr(cg, "_decompose", real)
+    _, optima = cg.separating_optima(problem, starts=5, rng=np.random.default_rng(0))
+    out = cg.bilevel_search(_rll(), optima, deadline=expired)
     assert len(out) == 1
+
+
+def test_separating_optima_stops_inside_a_start_at_the_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    """SLSQP has no callback that can stop it, so the objective raises at the deadline, which ends the search."""
+    clock = {"now": 0.0, "inside": False}
+    deadlines: list[float | None] = []
+    stopped: list[int] = []
+    real = cg._decompose
+
+    def tick() -> float:
+        # time passes only inside the optimizer, so the deadline falls inside a start
+        clock["now"] += 1.0 if clock["inside"] else 0.0
+        return clock["now"]
+
+    def recorded(*args, **kwargs):
+        deadlines.append(kwargs.get("deadline"))
+        clock["inside"] = True
+        try:
+            return real(*args, **kwargs)
+        except cg._DeadlineReachedError:
+            stopped.append(len(deadlines))
+            raise
+        finally:
+            clock["inside"] = False
+
+    monkeypatch.setattr(cg.time, "monotonic", tick)
+    monkeypatch.setattr(cg, "_decompose", recorded)
+    cg.separating_optima(cg._GeneratorProblem(_rll()), starts=50, deadline=3.0, rng=np.random.default_rng(0))
+    assert deadlines[0] is None and set(deadlines[1:]) == {3.0}
+    assert stopped == [len(deadlines)]
 
 
 def test_memory_lift_search_stops_inside_a_start_at_the_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -485,7 +530,7 @@ def test_coupled_memory_and_targeted_searches_stop_at_an_expired_deadline() -> N
 
     bidir = _rll()
     problem = cg._GeneratorProblem(bidir)
-    # separating_optima takes no deadline; keep it out of the timed region (slow CI runners)
+    # separating_optima runs without a deadline here; keep it out of the timed region (slow CI runners)
     _best, optima = cg.separating_optima(problem, starts=10, rng=np.random.default_rng(0))
     start = time.monotonic()
     # strictly in the past: before Python 3.13, time.monotonic() on Windows ticks every 15.6 ms

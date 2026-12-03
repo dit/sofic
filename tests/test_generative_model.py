@@ -85,11 +85,15 @@ def _golden_mean_entropy() -> float:
     return float(-(1 / 3) * np.log2(1 / 3) - (2 / 3) * np.log2(2 / 3))
 
 
+def _fixed_window_bound(forward, **kwargs):
+    return 0.5, "a bound", [{"stage": "a bound"}], {"resume": "state"}
+
+
 def test_an_exploding_build_is_bracketed_from_the_forward_machine(monkeypatch) -> None:
     from sofic.generators.coupled_generators import CoupledGenerativeModel
 
     _fail_builds(monkeypatch)
-    monkeypatch.setattr(gs, "_future_window_bound", lambda forward, **kwargs: (0.5, "a bound", [{"stage": "a bound"}]))
+    monkeypatch.setattr(gs, "_future_window_bound", _fixed_window_bound)
     result = generative_model(golden_mean(0.5), hmm_search=False, rng=np.random.default_rng(0))
     assert result.stages[0]["stage"] == "bidirectional build"
     assert result.stages[0]["bidir_class"] == "explosion"
@@ -117,6 +121,115 @@ def test_the_forward_only_bracket_keeps_to_its_budget(monkeypatch) -> None:
     assert result.lower == window
     assert result.lower <= result.upper <= _golden_mean_entropy() + 1e-6
     assert "belief-free HMM search" in {s["stage"] for s in result.stages}
+
+
+def test_a_build_stopped_at_its_deadline_is_bracketed_from_the_forward_machine(monkeypatch) -> None:
+    from sofic.generators import bidirectional_build as bb
+
+    seen = []
+
+    def stopped(forward, reverse_max_states, deadline=None):
+        seen.append(deadline)
+        error = "mixed-state presentation reached its deadline"
+        return bb.BidirPreflightResult(
+            "explosion", reverse_max_states=reverse_max_states, error=error, deadline_reached=True
+        ), None
+
+    monkeypatch.setattr(bb, "_preflight", stopped)
+    start = time.monotonic()
+    result = generative_model(golden_mean(0.5), hmm_search=False, time_budget=4.0, rng=np.random.default_rng(0))
+    assert time.monotonic() - start < 4.4
+    assert len(seen) == 1 and seen[0] is not None
+    assert result.stages[0]["bidir_class"] == "explosion" and result.stages[0]["budget_exhausted"]
+    assert result.upper_source == "epsilon machine"
+
+
+def _second_pass_recorder(monkeypatch, value: float) -> list[tuple[float, str, object]]:
+    """Replace the second window pass by one that returns ``value``; returns, per call, the time it was given and
+    the first pass's source and state it resumes."""
+    given = []
+
+    def second(forward, *, explicit, k_max, deadline, source, resume):
+        given.append((deadline - time.monotonic(), source, resume))
+        return {"stage": "second pass", "value": value, "caps": ()}
+
+    monkeypatch.setattr(gs, "_second_window_pass", second)
+    return given
+
+
+def test_the_forward_only_bracket_gives_the_time_left_to_a_second_window_pass(monkeypatch) -> None:
+    _fail_builds(monkeypatch)
+    monkeypatch.setattr(gs, "_future_window_bound", _fixed_window_bound)
+    given = _second_pass_recorder(monkeypatch, 0.6)
+    result = generative_model(golden_mean(0.5), hmm_search=False, time_budget=30.0, rng=np.random.default_rng(0))
+    assert (result.lower, result.lower_source) == (0.6, "second pass")
+    assert [s["stage"] for s in result.stages[-2:]] == ["second pass", "reliability summary"]
+    assert len(given) == 1 and given[0][0] > 20.0
+    assert given[0][1:] == ("a bound", {"resume": "state"})
+    given.clear()
+    generative_model(golden_mean(0.5), hmm_search=False, rng=np.random.default_rng(0))
+    assert not given
+
+
+def test_a_truncation_gives_the_time_left_to_a_second_window_pass(monkeypatch) -> None:
+    given = _second_pass_recorder(monkeypatch, 0.6)
+    kwargs = {
+        "objective": "entropy",
+        "stages": ("machines",),
+        "window_lower": (0.5, "a bound"),
+        "window_resume": {"resume": "state"},
+    }
+    result = gs._bracket_search(golden_mean_bidirectional(), time_budget=30.0, rng=np.random.default_rng(0), **kwargs)
+    assert (result.lower, result.lower_source) == (0.6, "second pass")
+    assert [s["stage"] for s in result.stages[-2:]] == ["second pass", "reliability summary"]
+    assert len(given) == 1 and given[0][0] > 20.0
+    assert given[0][1:] == ("a bound", {"resume": "state"})
+    given.clear()
+    gs._bracket_search(golden_mean_bidirectional(), rng=np.random.default_rng(0), **kwargs)
+    assert not given
+
+
+def test_dit_fallbacks_stopped_at_their_deadline_are_logged(monkeypatch) -> None:
+    import sofic.generators.lifted_common_information as lci
+
+    deadlines = []
+
+    def stopped(problem, joint, kind, *, deadline=None, **kwargs):
+        deadlines.append(deadline)
+        raise TimeoutError("dit optimization reached its deadline")
+
+    monkeypatch.setattr(lci, "_unconstrained_channel", stopped)
+    kwargs = {"objective": "wyner", "stages": ("machines", "exact"), "exact_starts": 2}
+    result = gs._bracket_search(golden_mean_bidirectional(), time_budget=30.0, rng=np.random.default_rng(0), **kwargs)
+    errors = {s["stage"]: s["error"] for s in result.stages if "error" in s}
+    assert errors["dit exact common information"] == "dit optimization reached its deadline"
+    assert errors["dit Wyner common information"] == "dit optimization reached its deadline"
+    assert len(deadlines) == 2 and None not in deadlines
+    assert result.lower <= result.upper
+
+
+def test_the_second_window_pass_resumes_the_stronger_length(monkeypatch) -> None:
+    import sofic.generators.generator_caps as caps
+
+    calls = []
+
+    def coverage(problem, *, k_max, explicit, max_nodes, deadline, leaves=None):
+        calls.append((problem, max_nodes, leaves))
+        return caps.CoverageLowerResult(0.7, (0.5,), True, 0.5, 1), {}
+
+    monkeypatch.setattr(caps, "_resumable_coverage_bound", coverage)
+    state = {2: ("problem 2", "leaves 2"), 3: ("problem 3", "leaves 3")}
+    deadline = time.monotonic() + 10.0
+    kwargs = {"explicit": 2, "k_max": 8, "deadline": deadline, "resume": state}
+    entry = gs._second_window_pass(golden_mean(0.5), source=gs._window_stage(2), **kwargs)
+    assert entry["stage"] == "future-window generator coverage bound (L=2, second pass)" and entry["value"] == 0.7
+    assert calls == [("problem 2", (10_000, 20_000), "leaves 2")]
+    calls.clear()
+    gs._second_window_pass(golden_mean(0.5), source=gs._window_stage(3), **kwargs)
+    assert calls == [("problem 3", (3_000, 6_000), "leaves 3")]
+    calls.clear()
+    gs._second_window_pass(golden_mean(0.5), source="trivial lower bound", **{**kwargs, "resume": None})
+    assert len(calls) == 1 and calls[0][1:] == ((3_000, 6_000), None)
 
 
 def test_other_failed_builds_and_entry_points_still_raise(monkeypatch) -> None:
@@ -154,6 +267,17 @@ def test_an_exploding_build_reports_the_future_window_bound() -> None:
     # without a deadline the window bounds are 0.8828032 (L = 2) and 0.8827307 (L = 3); C_mu^+ is 1.0795992
     assert result.lower == window > 0.85
     assert result.lower < result.upper <= 1.0795992 + 1e-6
+
+
+@pytest.mark.slow
+def test_the_default_build_of_an_exploding_process_keeps_to_its_budget() -> None:
+    """At sofic's default caps this process builds as a truncation; with 300 s it ran 814 s, 573 of them in the
+    exact common information multistart, which only checked its deadline once a start had succeeded."""
+    start = time.monotonic()
+    result = generative_model(_exploding_forward(), time_budget=60.0, rng=np.random.default_rng(0))
+    assert time.monotonic() - start < 66.0
+    assert result.stages[0]["bidir_class"] in ("truncated", "explosion")
+    assert 0.0 < result.lower <= result.upper <= 1.0795992 + 1e-6
 
 
 def test_generative_model_from_forward_epsilon_machine_certifies_golden_mean() -> None:
@@ -288,9 +412,28 @@ def test_zero_time_budget_returns_a_valid_bracket_from_the_machines() -> None:
     assert result.upper_source in machines
     assert result.lower <= result.upper + 1e-9
     skipped = {s["stage"] for s in result.stages if s.get("skipped") == "time budget exhausted"}
-    assert {"generator coverage bound", "exact common information", "coupled search"} <= skipped
+    assert {"candidate machines", "generator coverage bound", "exact common information", "coupled search"} <= skipped
     assert all("elapsed" in s for s in result.stages[:-1])
     assert result.stages[-1]["budget_exhausted"] is True
+
+
+def test_the_persistent_criteria_get_a_tenth_of_the_time_left(monkeypatch) -> None:
+    given = []
+    real = gs._cryptic_orders
+
+    def recorded(bidir, deadline=None):
+        given.append(deadline - time.monotonic())
+        return real(bidir, deadline=deadline)
+
+    monkeypatch.setattr(gs, "_cryptic_orders", recorded)
+    gs._bracket_search(
+        golden_mean_bidirectional(),
+        objective="entropy",
+        stages=("machines",),
+        time_budget=10.0,
+        rng=np.random.default_rng(0),
+    )
+    assert given and 0.0 < given[0] <= 1.0
 
 
 def test_generator_heaviest_term_stage_runs_last_on_open_small_brackets() -> None:

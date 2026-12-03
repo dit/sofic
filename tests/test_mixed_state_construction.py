@@ -30,6 +30,17 @@ def test_max_states_counts_distinct_beliefs():
     assert len(list(build_mixed_state_presentation(golden_mean(), max_states=3).states())) == 3
 
 
+def test_a_deadline_stops_the_enumeration_as_an_explosion():
+    from sofic.exceptions import MixedStateDeadlineError
+
+    past = time.monotonic() - 1.0
+    with pytest.raises(MixedStateDeadlineError, match="deadline"):
+        build_mixed_state_presentation(sns(), deadline=past)
+    with pytest.raises(MixedStateExplosionError):
+        EpsilonMachine.from_hmm(sns(), deadline=past)
+    assert len(list(build_mixed_state_presentation(golden_mean(), deadline=time.monotonic() + 60.0).states())) == 3
+
+
 def test_infinite_reverse_presentation_reaches_its_cap_quickly() -> None:
     """Regression: indexing beliefs by their first coordinate made every lookup scan all states when
     many beliefs share it, so this 4-state reverse inference ran for many minutes before its cap."""

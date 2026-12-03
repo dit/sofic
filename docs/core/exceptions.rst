@@ -11,6 +11,8 @@ Exceptions
 * :class:`NonDeterministicError` — DFA determinism violated
 * :class:`StochasticValidationError` — invalid probability masses
 * :class:`MixedStateExplosionError` — mixed-state presentation did not close
+* :class:`MixedStateDeadlineError` — mixed-state presentation did not close by its deadline (a
+  :class:`MixedStateExplosionError`)
 * :class:`UnifilarityError` — unifilarity invariant violated
 * :class:`QuasiStochasticValidationError` — quasi-stochastic invariant violated
 
@@ -44,5 +46,6 @@ API
 .. autoclass:: NonDeterministicError
 .. autoclass:: StochasticValidationError
 .. autoclass:: MixedStateExplosionError
+.. autoclass:: MixedStateDeadlineError
 .. autoclass:: UnifilarityError
 .. autoclass:: QuasiStochasticValidationError

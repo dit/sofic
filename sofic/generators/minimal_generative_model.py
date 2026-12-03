@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import time
 import warnings
 from collections import defaultdict
 from collections.abc import Hashable
 from dataclasses import dataclass
+from types import MethodType
 from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
@@ -671,7 +673,9 @@ def _optimized_auxiliary_joint(
     polish: float | bool,
     backend: str,
     rng: np.random.Generator | None,
+    deadline: float | None = None,
 ) -> tuple[Any, np.ndarray]:
+    timed = {} if deadline is None else {"deadline": deadline}
     opt = optimizer(
         dist,
         bound=bound,
@@ -680,6 +684,7 @@ def _optimized_auxiliary_joint(
         polish=polish,
         backend=backend,
         rng=rng,
+        **timed,
     )
 
     aux_joint = _as_numpy(opt.construct_joint(opt._optima))
@@ -734,7 +739,10 @@ def _auxiliary_state_channel(
     backend: str,
     cutoff: float,
     rng: np.random.Generator | None,
+    deadline: float | None = None,
 ) -> tuple[dict[tuple[Hashable, Hashable], dict[Hashable, float]], float]:
+    """The optimizer's generative-state channel and optimum; past ``deadline`` (a :func:`time.monotonic` value)
+    the optimizer stops with :class:`TimeoutError`."""
     plus_states = {pair[0] for pair in joint}
     minus_states = {pair[1] for pair in joint}
     if len(plus_states) <= 1 or len(minus_states) <= 1:
@@ -754,6 +762,7 @@ def _auxiliary_state_channel(
         polish=polish,
         backend=backend,
         rng=rng,
+        deadline=deadline,
     )
     raw_channel, validation_error = _raw_channel_from_auxiliary_joint(
         aux_joint,
@@ -776,6 +785,7 @@ def _auxiliary_state_channel(
             polish=False,
             backend=backend,
             rng=rng,
+            deadline=deadline,
         )
         raw_channel, retry_error = _raw_channel_from_auxiliary_joint(
             aux_joint,
@@ -836,6 +846,21 @@ def _entropy(masses: Any) -> float:
     return shannon_entropy(masses, atol=0.0)
 
 
+def _stop_at(opt: Any, deadline: float | None) -> None:
+    """Make the dit optimizer ``opt`` raise :class:`TimeoutError` at its first objective evaluation past
+    ``deadline`` (a :func:`time.monotonic` value); dit binds its own objective only when none is set."""
+    if deadline is None:
+        return
+    objective = MethodType(opt._objective(), opt)
+
+    def timed(x: np.ndarray) -> float:
+        if time.monotonic() > deadline:
+            raise TimeoutError("dit optimization reached its deadline")
+        return objective(x)
+
+    opt.objective = timed
+
+
 def _optimize_exact_common_information(
     dist: Any,
     *,
@@ -845,6 +870,7 @@ def _optimize_exact_common_information(
     polish: float | bool,
     backend: str,
     rng: np.random.Generator | None,
+    deadline: float | None = None,
 ) -> Any:
     from dit.multivariate._backend import _make_backend_subclass
     from dit.multivariate.common_informations.exact_common_information import ExactCommonInformation
@@ -854,6 +880,7 @@ def _optimize_exact_common_information(
     if isinstance(polish, int | float) and not isinstance(polish, bool) and polish > 0.0:
         options = opt._additional_options.setdefault("options", {})
         options["ftol"] = min(float(polish), float(options.get("ftol", polish)))
+    _stop_at(opt, deadline)
     opt.optimize(niter=niter, maxiter=maxiter, polish=polish, rng=rng)
     return opt
 
@@ -867,6 +894,7 @@ def _optimize_wyner_common_information(
     polish: float | bool,
     backend: str,
     rng: np.random.Generator | None,
+    deadline: float | None = None,
 ) -> Any:
     from dit.multivariate._backend import _make_backend_subclass
     from dit.multivariate.common_informations.wyner_common_information import WynerCommonInformation
@@ -876,6 +904,7 @@ def _optimize_wyner_common_information(
     if isinstance(polish, int | float) and not isinstance(polish, bool) and polish > 0.0:
         options = opt._additional_options.setdefault("options", {})
         options["ftol"] = min(float(polish), float(options.get("ftol", polish)))
+    _stop_at(opt, deadline)
     opt.optimize(niter=niter, maxiter=maxiter, polish=polish, rng=rng)
     return opt
 

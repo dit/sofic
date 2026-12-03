@@ -3,6 +3,8 @@
 When the reverse mixed-state presentation does not close at the default cap,
 ``build_bidirectional_with_ladder`` raises ``max_states`` until the edge tensor
 ``Pe`` of :class:`~sofic.generators.coupled_generators._GeneratorProblem` stabilizes.
+With a time budget every build has a deadline, checked in the mixed-state enumeration and in the ε-machine and
+bidirectional constructions built on it.
 """
 
 from __future__ import annotations
@@ -13,7 +15,7 @@ from typing import Literal
 
 import numpy as np
 
-from sofic.exceptions import MixedStateExplosionError, StochasticValidationError
+from sofic.exceptions import MixedStateDeadlineError, MixedStateExplosionError, StochasticValidationError
 from sofic.generators.bidirectional_construction import (
     build_bidirectional_epsilon_machine,
     infer_reverse_epsilon_machine,
@@ -28,13 +30,17 @@ _DEFAULT_CAPS = (10_000, 50_000, 200_000)
 
 @dataclass(frozen=True)
 class BidirPreflightResult:
-    """Classification before or after attempting a bidirectional build."""
+    """Classification before or after attempting a bidirectional build.
+
+    ``deadline_reached`` marks an ``"explosion"`` that is a build stopped at its deadline, not at its cap.
+    """
 
     bidir_class: BidirClass
     reverse_max_states: int | None = None
     reverse_recurrence_finite: bool | None = None
     reverse_twins_finite: bool | None = None
     error: str | None = None
+    deadline_reached: bool = False
 
 
 @dataclass(frozen=True)
@@ -67,14 +73,15 @@ def preflight_bidir(forward: EpsilonMachine, *, reverse_max_states: int = 10_000
 
 
 def _preflight(
-    forward: EpsilonMachine, reverse_max_states: int
+    forward: EpsilonMachine, reverse_max_states: int, deadline: float | None = None
 ) -> tuple[BidirPreflightResult, BidirectionalEpsilonMachine | None]:
-    """:func:`preflight_bidir` plus the bidirectional machine it built (``None`` unless it built)."""
+    """:func:`preflight_bidir` plus the bidirectional machine it built (``None`` unless it built). The build stops
+    at ``deadline`` (a :func:`time.monotonic` value), which counts as an explosion."""
     twins = forward.reverse_is_finite()
     recurrence = forward.reverse_epsilon_machine_is_finite()
     try:
-        reverse = infer_reverse_epsilon_machine(forward, max_states=reverse_max_states)
-        bidir = build_bidirectional_epsilon_machine(forward, reverse)
+        reverse = infer_reverse_epsilon_machine(forward, max_states=reverse_max_states, deadline=deadline)
+        bidir = build_bidirectional_epsilon_machine(forward, reverse, deadline=deadline)
     except MixedStateExplosionError as exc:
         return BidirPreflightResult(
             "explosion",
@@ -82,6 +89,7 @@ def _preflight(
             reverse_recurrence_finite=recurrence,
             reverse_twins_finite=twins,
             error=str(exc)[:300],
+            deadline_reached=isinstance(exc, MixedStateDeadlineError),
         ), None
     except (StochasticValidationError, ValueError) as exc:
         return BidirPreflightResult(
@@ -113,24 +121,31 @@ def build_bidirectional_with_ladder(
     edge_tol: float = 1e-8,
     time_budget: float | None = None,
     max_reverse_states: int | None = None,
+    exploded: tuple[BidirPreflightResult, float] | None = None,
 ) -> BidirBuildResult:
     """Build a bidirectional machine, increasing reverse ``max_states`` until ``Pe`` stabilizes.
 
     With ``time_budget`` (seconds) the ladder stops before a cap whose forecast cost would overrun
-    the budget, and ``budget_exhausted`` is set on the result. A single mixed-state construction
-    cannot be interrupted, so the forecast scales the previous cap's time by the square of the cap
-    ratio (construction time grows faster than linearly in the cap); the first cap always runs.
-    A build whose reverse machine has more than ``max_reverse_states`` states is classified as an
-    explosion: such truncated machines are far too large for any generator search.
+    the budget, and ``budget_exhausted`` is set on the result. The forecast scales the previous cap's
+    time by the square of the cap ratio (construction time grows faster than linearly in the cap), and
+    every build stops at the end of the budget, which ends the ladder. A build whose reverse machine has
+    more than ``max_reverse_states`` states is classified as an explosion: such truncated machines are far
+    too large for any generator search.
+    ``exploded`` is ``(preflight, seconds)`` of a build that already exploded: caps at or below its cap are
+    not tried again, its time is the first forecast's, and its preflight is returned if no cap runs.
     """
     start = time.monotonic()
+    end = None if time_budget is None else start + time_budget
     last_pe: np.ndarray | None = None
     last_bidir: BidirectionalEpsilonMachine | None = None
-    last_preflight: BidirPreflightResult | None = None
-    previous: tuple[int, float] | None = None
+    last_preflight: BidirPreflightResult | None = None if exploded is None else exploded[0]
+    ceiling = None if exploded is None else exploded[0].reverse_max_states
+    previous = None if exploded is None or ceiling is None else (ceiling, exploded[1])
     exhausted = False
 
     for cap in caps:
+        if ceiling is not None and cap <= ceiling:
+            continue
         if time_budget is not None and previous is not None:
             prev_cap, prev_seconds = previous
             forecast = prev_seconds * (cap / prev_cap) ** 2
@@ -138,7 +153,11 @@ def build_bidirectional_with_ladder(
                 exhausted = True
                 break
         attempt = time.monotonic()
-        pre, bidir = _preflight(forward, cap)
+        pre, bidir = _preflight(forward, cap, deadline=end)
+        if pre.deadline_reached:
+            last_preflight = last_preflight if last_bidir is not None else pre
+            exhausted = True
+            break
         if bidir is not None and max_reverse_states is not None:
             size = len(list(bidir.reverse_machine.states()))
             if size > max_reverse_states:
@@ -147,6 +166,7 @@ def build_bidirectional_with_ladder(
         last_preflight = pre
         if bidir is None:
             previous = (cap, time.monotonic() - attempt)
+            ceiling = cap if ceiling is None else max(ceiling, cap)
             continue
         pe = _edge_tensor(bidir)
         previous = (cap, time.monotonic() - attempt)
@@ -190,14 +210,25 @@ def try_build_bidirectional(
     """Single-cap build, or ladder when ``use_ladder`` and the default cap explodes.
 
     ``time_budget`` (seconds, including the first preflight) and ``max_reverse_states`` are passed on
-    to :func:`build_bidirectional_with_ladder`.
+    to :func:`build_bidirectional_with_ladder`, which skips the caps up to ``reverse_max_states``. With a
+    budget the first build stops at half of it; a build stopped there counts as an explosion with
+    ``budget_exhausted`` set and gets no ladder, so the caller keeps the rest of the budget.
     """
     start = time.monotonic()
-    pre, bidir = _preflight(forward, reverse_max_states)
+    first = None if time_budget is None else start + 0.5 * time_budget
+    pre, bidir = _preflight(forward, reverse_max_states, deadline=first)
+    if pre.deadline_reached:
+        return BidirBuildResult(None, pre, budget_exhausted=True)
     if pre.bidir_class == "explosion" and use_ladder:
-        remaining = None if time_budget is None else max(0.0, time_budget - (time.monotonic() - start))
+        elapsed = time.monotonic() - start
+        remaining = None if time_budget is None else max(0.0, time_budget - elapsed)
         return build_bidirectional_with_ladder(
-            forward, caps=caps, edge_tol=edge_tol, time_budget=remaining, max_reverse_states=max_reverse_states
+            forward,
+            caps=caps,
+            edge_tol=edge_tol,
+            time_budget=remaining,
+            max_reverse_states=max_reverse_states,
+            exploded=(pre, elapsed),
         )
     if bidir is None:
         return BidirBuildResult(None, pre)

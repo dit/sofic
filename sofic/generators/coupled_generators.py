@@ -509,11 +509,17 @@ def generator_kernel(bidir: BidirectionalEpsilonMachine | _GeneratorProblem, c: 
 
 
 def _decompose(
-    P: np.ndarray, lam0: np.ndarray, Q0: np.ndarray, R0: np.ndarray, maxiter: int = 500
+    P: np.ndarray,
+    lam0: np.ndarray,
+    Q0: np.ndarray,
+    R0: np.ndarray,
+    maxiter: int = 500,
+    deadline: float | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, float]:
     """Minimize ``H[lam]`` over exact decompositions ``P = sum_w lam_w Q_w R_w^T`` with SLSQP from ``(lam0, Q0, R0)``.
 
     Returns ``(lam, Q, R, residual)``, the residual being the largest entry of ``|sum_w lam_w Q_w R_w^T - P|``.
+    Past ``deadline`` (a :func:`time.monotonic` value) the objective raises :class:`_DeadlineReachedError`.
     """
     k, na, nb = len(lam0), P.shape[0], P.shape[1]
     n = k + k * na + k * nb
@@ -522,6 +528,8 @@ def _decompose(
         return x[:k], x[k : k + k * na].reshape(k, na), x[k + k * na :].reshape(k, nb)
 
     def H(x):
+        if deadline is not None and time.monotonic() > deadline:
+            raise _DeadlineReachedError
         lam = np.maximum(x[:k], 1e-300)
         return float(-(lam * np.log2(lam)).sum())
 
@@ -612,8 +620,9 @@ def separating_optima(
     optimum has at most ``m`` terms, by Kumar, Li & El Gamal's argument for their bound of ``|S+| |S-|``
     :cite:`Kumar2014` restricted to the support), keeps the solutions within ``atol`` of the best value, removes
     duplicates (equal sets of terms up to relabeling) and returns ``(best value, channels)``. The optimum need not
-    be unique, and only some optima may be generator states; :func:`generator_kernel` decides which. No new start
-    begins after ``deadline`` (a :func:`time.monotonic` value) once some decomposition has been found.
+    be unique, and only some optima may be generator states; :func:`generator_kernel` decides which. The first start
+    runs to the end; no later start begins after ``deadline`` (a :func:`time.monotonic` value), and one in progress
+    stops at it, adding nothing.
     """
     problem = _as_problem(bidir)
     rng = rng or np.random.default_rng()
@@ -621,17 +630,29 @@ def separating_optima(
     na, nb = P.shape
     sizes = sizes or range(2, min(int(np.count_nonzero(P > 1e-12)), 8) + 1)
     found = []
+    stop = None
     for k in sizes:
         for _ in range(starts):
-            if deadline is not None and found and time.monotonic() > deadline:
+            if stop is not None and time.monotonic() > stop:
                 break
-            lam, A, B, residual = _decompose(
-                P, rng.dirichlet(np.ones(k)), rng.dirichlet(np.ones(na), size=k), rng.dirichlet(np.ones(nb), size=k)
-            )
+            try:
+                lam, A, B, residual = _decompose(
+                    P,
+                    rng.dirichlet(np.ones(k)),
+                    rng.dirichlet(np.ones(na), size=k),
+                    rng.dirichlet(np.ones(nb), size=k),
+                    deadline=stop,
+                )
+            except _DeadlineReachedError:
+                break
+            stop = deadline
             if residual <= 1e-10:
                 live = lam > 1e-10
                 p = lam[live]
                 found.append((float(-(p * np.log2(p)).sum()), lam[live], A[live], B[live]))
+        else:
+            continue
+        break
     if not found:
         return np.inf, []
     best = min(f[0] for f in found)

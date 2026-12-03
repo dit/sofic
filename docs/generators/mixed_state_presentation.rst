@@ -11,7 +11,8 @@ mixed-state presentation used for nonunifilar hidden processes and
 time-symmetric computational mechanics :cite:`Ellison2009`.
 
 This constructor enumerates beliefs and raises ``MixedStateExplosionError``
-if they do not close within the state cap. Numeric equality tolerances are
+if they do not close within the state cap, or ``MixedStateDeadlineError`` (an
+explosion too) if they do not close by its ``deadline``. Numeric equality tolerances are
 not approximation-error budgets. For an opt-in finite approximation of a
 known positive-transition Moore HMM, see :doc:`quantized_filter`
 :cite:`feng2026recursive`.

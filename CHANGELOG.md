@@ -49,6 +49,41 @@ brute-force reference or a closed-form value and has a regression test.
   1,000 states, a 60 s run with `reverse_max_states=1000` and no ladder returns [0.8827307, 1.0795992]. Other failed
   builds still raise, as do `minimal_wyner_model` and `minimal_functional_generator`.
 
+### Time budgets kept
+
+- With `time_budget`, `generative_model`'s first bidirectional build stops at half the budget. The mixed-state
+  enumeration, the ε-machine minimization and the bidirectional construction check a deadline (new `deadline`
+  keyword on `build_mixed_state_presentation`, `MealyHMM.mixed_state_presentation`, `EpsilonMachine.from_hmm`,
+  `infer_reverse_epsilon_machine` and `build_bidirectional_epsilon_machine`) and raise `MixedStateDeadlineError`, a
+  `MixedStateExplosionError`, so a stopped build is classed as an explosion with `budget_exhausted` set, and the
+  forward-only bracket gets the rest of the budget. The retry ladder skips the caps up to one that has exploded
+  (it built at 10,000 reverse states again) and forecasts from that build's time. On a binary 3-state process whose
+  default build is a truncation with 1,261 reverse states, the build took 46.6 s of a 60 s budget (16.4 s
+  minimizing, 23.3 s building the bidirectional machine) and `generative_model` 72 to 78 s; it now takes 60.0 s and
+  returns [0.8827307, 1.0795992].
+- The cryptic orders and the block persistent crypticities take a deadline (`cryptic_order`,
+  `cryptic_order_from_graph` and `power_automaton` raise `TimeoutError` past it); the pipeline gives them a tenth
+  of the time left, past which the cryptic orders are unknown.
+- Once the budget is spent only the ε-machine is offered among the candidate machines; it always generates the
+  process, so the bracket keeps an upper bound.
+- `separating_optima` checks its deadline before every start after the first, whether or not a start has
+  succeeded, and inside its SLSQP objective, so a start in progress stops at it; the first start still runs to
+  the end. It checked only before a start, once some start had found an exact decomposition.
+- With a budget, simplex chains whose entropy is not below the forward ε-machine's are no longer offered (nor
+  passed on as coupled-search seeds). On the process above, lifting a 78-state reverse chain with the reverse
+  ε-machine's entropy took 23 s past the stage's deadline.
+- The dit fallbacks of the exact stage and the dit run of the lifted channel stage stop at their deadlines (their
+  objective raises `TimeoutError`). Once the earlier stages kept to their shares, `minimal_wyner_model` on a 2-state
+  ternary truncation with a 20 s budget ran over 30 minutes in dit's Wyner basin hopping.
+- With a budget, a bracket still open after the searches gets a second future-window pass with the time left:
+  after the HMM search on an exploding build, and on a truncated build in the fifth of the budget the searches now
+  leave. The branch and bound of the window length with the larger bound resumes from its open boxes for ten
+  times as many, so the bound only rises; resumed, it branches exactly as one longer search would.
+- On six binary 3-state processes whose reverse machines explode at 1,000 states, at 300 s with the default caps
+  and with 1,000 reverse states, every run now ends by 310 s (up to 800 s before) and no bound is worse. One of
+  them certifies in both settings, in 97 s and 91 s, and nine lower bounds rise, seven through the second window
+  pass.
+
 ### Coverage bound: least entropy under the caps
 
 - `coverage_entropy_lower(caps)`, the last step of `coverage_bound`, `generator_coverage_bound` and the pipeline's

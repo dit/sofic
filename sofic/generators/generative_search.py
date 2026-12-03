@@ -58,13 +58,16 @@ bound the truncation. :func:`generative_model` skips those stages (the excess en
 the exact path, the heaviest-term bounds and the restricted global bound's) and reports the larger future-window
 generator coverage bound at :math:`L = 2` and 3 (:func:`~sofic.generators.generator_problem_spec.window_spec`), a
 lower bound on :math:`C_g` :cite:`LohrAy2009` that needs only the forward machine, computed first with at most 30%
-of the budget. :func:`minimal_wyner_model` reports ``lower`` 0 there.
+of the budget. With a budget the searches then stop a fifth of it early, and a bracket still open gets a second pass
+with the time left: the branch and bound of the length with the larger bound resumes from its open boxes for ten
+times as many, so the bound only rises. :func:`minimal_wyner_model` reports ``lower`` 0 there.
 
 *Exploding builds.* When the reverse mixed-state presentation does not close (``bidir_class`` ``"explosion"``),
-:func:`generative_model` brackets :math:`C_g` from the forward machine alone: ``lower`` is the same future-window
-bound, and ``upper`` the least state entropy among the forward ε-machine and the belief-free HMM search's generators,
-word-verified against the forward machine. The stages that need the reverse ε-machine are logged as skipped, and
-``decomposition`` is ``None``. Other failed builds raise, as do :func:`minimal_wyner_model` and
+or with a budget the build does not finish within half of it, :func:`generative_model` brackets :math:`C_g` from
+the forward machine alone: ``lower`` is the same future-window bound (with the second pass on the time the search
+leaves), and ``upper`` the least state entropy among the forward ε-machine and the belief-free HMM search's
+generators, word-verified against the forward machine. The stages that need the reverse ε-machine are logged as
+skipped, and ``decomposition`` is ``None``. Other failed builds raise, as do :func:`minimal_wyner_model` and
 :func:`~sofic.generators.functional_generators.minimal_functional_generator` on any failed build.
 
 Every candidate is word-verified. ``certified`` reports when ``lower`` meets ``upper``.
@@ -145,12 +148,16 @@ _HEAVIEST_TERM_MAX_DIMS = 7
 # are worth it (900 s raised the bound on 3 x 5 to 3 x 11 joints of the binary 3-state dataset too).
 _GENERATOR_HEAVIEST_TERM_NODES = 2_000
 _GENERATOR_HEAVIEST_TERM_MAX_DIMS = 14
-# Share of a time budget kept for that stage: the upper-bound searches stop this much early.
+# Share of a time budget kept for that stage, or for the second future-window pass on a truncation: the upper-bound
+# searches stop this much early.
 _GENERATOR_HEAVIEST_TERM_SHARE = 0.2
 # Future-window coverage bound on truncated builds: boxes per explicit cap by window length (2 to 9 minutes per
-# 3-state process without a deadline), and the share of a time budget it may use.
+# 3-state process without a deadline), and the share of a time budget it may use. With a budget, a bracket still
+# open after the searches gets a second pass with the time left, resuming the length with the larger bound for
+# this many times its boxes.
 _WINDOW_NODES = {2: (1000, 2000), 3: (300, 600)}
 _WINDOW_SHARE = 0.3
+_WINDOW_SECOND_PASS = 10
 # Stages of the bracket search that need the reverse ε-machine, skipped when its build explodes.
 _REVERSE_STAGES = (
     "lower bounds",
@@ -352,10 +359,14 @@ def _wyner_information(problem: _GeneratorProblem, seed: tuple[np.ndarray, ...])
     return max(0.0, _entropy(problem.p_pair) - h_given_w)
 
 
-def _cryptic_orders(bidir: BidirectionalEpsilonMachine) -> tuple[int | float, int | float] | None:
-    """``(kappa+, kappa-)`` from the forward and reverse ε-machines, or ``None`` if either fails."""
+def _cryptic_orders(
+    bidir: BidirectionalEpsilonMachine, deadline: float | None = None
+) -> tuple[int | float, int | float] | None:
+    """``(kappa+, kappa-)`` from the forward and reverse ε-machines, or ``None`` if either fails or ``deadline`` (a
+    :func:`time.monotonic` value) passes first."""
     try:
-        return bidir.forward_machine.cryptic_order(), bidir.reverse_machine.cryptic_order()
+        forward = bidir.forward_machine.cryptic_order(deadline=deadline)
+        return forward, bidir.reverse_machine.cryptic_order(deadline=deadline)
     except Exception:  # noqa: BLE001 - only logged
         return None
 
@@ -415,33 +426,61 @@ def resolve_bidirectional(
     return built.bidir, meta
 
 
+def _window_stage(length: int) -> str:
+    return f"future-window generator coverage bound (L={length})"
+
+
 def _future_window_bound(
     forward: EpsilonMachine, *, explicit: int, k_max: int, deadline: float | None
-) -> tuple[float, str, list[dict[str, Any]]]:
-    """The larger future-window generator coverage bound over the lengths of ``_WINDOW_NODES``, its source and
-    its log; a lower bound on :math:`C_g` from the forward machine alone. ``deadline`` is split evenly between
-    the lengths; the bounds stay valid past it, only looser."""
-    from sofic.generators.generator_caps import generator_coverage_bound
+) -> tuple[float, str, list[dict[str, Any]], dict[int, tuple[_GeneratorProblem, dict[int, list]]]]:
+    """The larger future-window generator coverage bound over the lengths of ``_WINDOW_NODES``, its source, its
+    log and, by length, the window problem with the open leaves of its branch and bound (for
+    :func:`_second_window_pass`); a lower bound on :math:`C_g` from the forward machine alone. ``deadline`` is
+    split evenly between the lengths; the bounds stay valid past it, only looser."""
+    from sofic.generators.generator_caps import _resumable_coverage_bound
     from sofic.generators.generator_problem_spec import window_spec
 
-    value, source, log = 0.0, "trivial lower bound", []
+    value, source, log, resume = 0.0, "trivial lower bound", [], {}
     for i, (length, nodes) in enumerate(_WINDOW_NODES.items()):
         stop = None
         if deadline is not None:
             now = time.monotonic()
             stop = now + max(0.0, deadline - now) / (len(_WINDOW_NODES) - i)
-        stage = f"future-window generator coverage bound (L={length})"
-        cov = generator_coverage_bound(
-            _GeneratorProblem.from_spec(window_spec(forward, length)),
-            k_max=k_max,
-            explicit=explicit,
-            max_nodes=nodes,
-            deadline=stop,
-        )
-        log.append({"stage": stage, "value": cov.value, "caps": cov.caps})
+        problem = _GeneratorProblem.from_spec(window_spec(forward, length))
+        cov, leaves = _resumable_coverage_bound(problem, k_max=k_max, explicit=explicit, max_nodes=nodes, deadline=stop)
+        resume[length] = (problem, leaves)
+        log.append({"stage": _window_stage(length), "value": cov.value, "caps": cov.caps})
         if cov.value > value:
-            value, source = cov.value, stage
-    return value, source, log
+            value, source = cov.value, _window_stage(length)
+    return value, source, log, resume
+
+
+def _second_window_pass(
+    forward: EpsilonMachine,
+    *,
+    explicit: int,
+    k_max: int,
+    deadline: float,
+    source: str,
+    resume: dict[int, tuple[_GeneratorProblem, dict[int, list]]] | None,
+) -> dict[str, Any]:
+    """Log entry of the future-window generator coverage bound continued until ``deadline`` on a bracket still open
+    after the searches. The branch and bound of the length that gave the first pass's bound (``source``) resumes
+    from its open leaves (``resume``, from :func:`_future_window_bound`) for ``_WINDOW_SECOND_PASS`` times its
+    boxes, so the bound only rises; without them the longest window starts afresh."""
+    from sofic.generators.generator_caps import _resumable_coverage_bound
+    from sofic.generators.generator_problem_spec import window_spec
+
+    length = next((L for L in _WINDOW_NODES if source == _window_stage(L)), max(_WINDOW_NODES))
+    problem, leaves = (resume or {}).get(length, (None, None))
+    if problem is None:
+        problem = _GeneratorProblem.from_spec(window_spec(forward, length))
+    nodes = tuple(_WINDOW_SECOND_PASS * n for n in _WINDOW_NODES[length])
+    cov, _ = _resumable_coverage_bound(
+        problem, k_max=k_max, explicit=explicit, max_nodes=nodes, deadline=deadline, leaves=leaves
+    )
+    stage = f"future-window generator coverage bound (L={length}, second pass)"
+    return {"stage": stage, "value": cov.value, "caps": cov.caps}
 
 
 def _model_from_matrices(
@@ -493,7 +532,8 @@ def _forward_only_result(
     ``lower`` is the future-window generator coverage bound, computed first with at most 30% of ``time_budget``.
     ``upper`` is the least state entropy among the forward ε-machine and the belief-free HMM search's generators
     (the rest of the budget, split evenly between the state counts), each word-verified against the forward machine.
-    The stages that need the reverse ε-machine are logged as skipped.
+    When the bracket is still open, the time the search leaves goes to a second window pass, which resumes the
+    first. The stages that need the reverse ε-machine are logged as skipped.
     """
     from sofic.generators.hmm_search import _stationary
     from sofic.generators.matrices import emission_tensors, symbol_matrices
@@ -503,7 +543,9 @@ def _forward_only_result(
     log.append({"stage": "bidirectional build", **build_meta})
     end = None if time_budget is None else log.start + time_budget
     stop = None if time_budget is None else log.start + _WINDOW_SHARE * time_budget
-    lower, lower_source, window_log = _future_window_bound(forward, explicit=explicit, k_max=k_max, deadline=stop)
+    lower, lower_source, window_log, resume = _future_window_bound(
+        forward, explicit=explicit, k_max=k_max, deadline=stop
+    )
     for entry in window_log:
         log.append(entry)
     for stage in (*_REVERSE_STAGES, *(("restricted global bound",) if global_bound else ())):
@@ -543,6 +585,14 @@ def _forward_only_result(
         if float(np.abs(drift).max()) > reproduction_atol:
             continue
         upper = _entropy(start)
+        exhausted = end is not None and time.monotonic() >= end
+        if end is not None and not exhausted and upper - lower > _CERT_TOL:
+            entry = _second_window_pass(
+                forward, explicit=explicit, k_max=k_max, deadline=end, source=lower_source, resume=resume
+            )
+            log.append(entry)
+            if entry["value"] > lower:
+                lower, lower_source = entry["value"], entry["stage"]
         return _finalize_result(
             GenerativeModelResult(
                 model=model,
@@ -553,7 +603,7 @@ def _forward_only_result(
                 exact_common_information_estimate=None,
                 separating_variables_generate=False,
                 stages=log,
-                budget_exhausted=end is not None and time.monotonic() >= end,
+                budget_exhausted=exhausted,
                 reproduction_error=error,
                 structure={
                     "n_states": len(start),
@@ -709,11 +759,13 @@ def _bracket_search(
     time_budget: float | None = None,
     rng: np.random.Generator | None = None,
     window_lower: tuple[float, str] | None = None,
+    window_resume: dict[int, tuple[_GeneratorProblem, dict[int, list]]] | None = None,
 ) -> GenerativeModelResult:
     """Generator search ranked by state entropy or by ``I[W : S+, S-]``; see the module docstring.
 
     ``window_lower`` is ``(value, source)`` of a lower bound on the process when ``bidir`` is a truncation; it
-    replaces every lower bound computed on ``bidir``.
+    replaces every lower bound computed on ``bidir``. ``window_resume`` is the state its second pass resumes
+    (from :func:`_future_window_bound`).
     """
     from sofic.generators.functional_generators import functional_cover_search
     from sofic.generators.lifted_common_information import _unconstrained_channel
@@ -730,13 +782,14 @@ def _bracket_search(
     lifted = problem.lifted
     log = _StageLog()
     end = None if time_budget is None else log.start + time_budget
-    reserve = (
-        _GENERATOR_HEAVIEST_TERM_SHARE * time_budget
-        if time_budget is not None
-        and generator_heaviest_term
-        and not wyner
+    heaviest_last = (
+        generator_heaviest_term
         and not truncated
         and problem.n_plus + problem.n_minus <= _GENERATOR_HEAVIEST_TERM_MAX_DIMS
+    )
+    reserve = (
+        _GENERATOR_HEAVIEST_TERM_SHARE * time_budget
+        if time_budget is not None and not wyner and (heaviest_last or truncated)
         else 0.0
     )
     deadline = end
@@ -883,14 +936,15 @@ def _bracket_search(
     if want_generator_coverage and not theorem and not out_of_time("generator coverage bound"):
         generator_coverage()
 
-    kappa = _cryptic_orders(bidir)
+    stage_deadline = share(0.1)
+    kappa = _cryptic_orders(bidir, deadline=stage_deadline)
     log.append(
         {
             "stage": "persistent criteria",
             "value": (f_crit, r_crit),
             "theorem applies": theorem,
             "cryptic orders": kappa,
-            "block persistent crypticities": _block_persistent_crypticities(problem),
+            "block persistent crypticities": _block_persistent_crypticities(problem, deadline=stage_deadline),
         }
     )
     P_joint = np.einsum("p,pa,pb->ab", lifted.p, lifted.plus, lifted.minus)
@@ -938,11 +992,18 @@ def _bracket_search(
         )
 
     if "machines" in stages:
+        # the ε-machine always generates the process, so the bracket keeps an upper bound at any budget
         offer("epsilon machine", problem.epsilon_seed())
-        offer("reverse epsilon machine", problem.reverse_seed())
-        offer("bidirectional machine", problem.pair_seed())
-        offer("canonical RFSA generator", problem.residual_seed()[0])
-        offer("maximized prime átomaton generator", problem.prime_atomaton_seed()[0])
+        machines = (
+            ("reverse epsilon machine", problem.reverse_seed),
+            ("bidirectional machine", problem.pair_seed),
+            ("canonical RFSA generator", lambda: problem.residual_seed()[0]),
+            ("maximized prime átomaton generator", lambda: problem.prime_atomaton_seed()[0]),
+        )
+        for name, seed in machines:
+            if out_of_time("candidate machines"):
+                break
+            offer(name, seed())
         early = maybe_return_early()
         if early is not None and early.certified:
             return _finalize_result(early)
@@ -1008,8 +1069,12 @@ def _bracket_search(
             rng=rng,
         )
         log.append({"stage": "simplex-chain search", "values": {res.side: res.entropy for res in chains}})
+        # with a budget, a chain no lighter than the ε-machine (which generates the process) cannot lower the bracket
+        # and a large one takes long to lift
+        ceiling = min((c[0] for c in candidates if c[1] == "epsilon machine"), default=math.inf)
         for res in chains:
-            offer(f"simplex chain ({res.side}, k={len(res.pi)})", coupled_seed_from_hmm(problem, res.matrices))
+            if end is None or res.entropy < ceiling - 1e-9:
+                offer(f"simplex chain ({res.side}, k={len(res.pi)})", coupled_seed_from_hmm(problem, res.matrices))
         early = maybe_return_early()
         if early is not None and early.certified:
             return _finalize_result(early)
@@ -1063,6 +1128,7 @@ def _bracket_search(
                     backend="numpy",
                     cutoff=1e-10,
                     rng=rng,
+                    deadline=share(0.25),
                 )
                 if c is not None:
                     c = polish_separating_channel(problem, c)
@@ -1076,6 +1142,8 @@ def _bracket_search(
                             optima.append(c)
             except (StochasticValidationError, ImportError):
                 pass
+            except TimeoutError as exc:
+                log.append({"stage": "dit exact common information", "error": str(exc)})
         if wyner and dit_fallback and dit_small and not out_of_time("dit Wyner common information"):
             try:
                 c = _unconstrained_channel(
@@ -1088,8 +1156,12 @@ def _bracket_search(
                     backend="numpy",
                     cutoff=1e-10,
                     rng=rng,
+                    deadline=share(0.25),
                 )
             except (StochasticValidationError, ImportError):
+                c = None
+            except TimeoutError as exc:
+                log.append({"stage": "dit Wyner common information", "error": str(exc)})
                 c = None
             if c is not None:
                 violation, K = generator_kernel(problem, c)
@@ -1442,6 +1514,25 @@ def _bracket_search(
             result.lower = float(min(gtb.value, result.upper))
             result.lower_source = "generator heaviest-term bound (certified)"
             result.lower_certified = True
+    if (
+        truncated
+        and not wyner
+        and end is not None
+        and result.lower < result.upper - _CERT_TOL
+        and not out_of_time("future-window generator coverage bound (second pass)")
+    ):
+        entry = _second_window_pass(
+            reference,
+            explicit=generator_caps,
+            k_max=coverage_k_max,
+            deadline=end,
+            source=window_lower[1],
+            resume=window_resume,
+        )
+        log.append(entry)
+        if entry["value"] > result.lower + 1e-9:
+            result.lower = float(min(entry["value"], result.upper))
+            result.lower_source = entry["stage"]
     result.budget_exhausted = bool(skipped)
     return _finalize_result(result)
 
@@ -1642,11 +1733,13 @@ def generative_model(
     The final ``stages`` entry is a **reliability summary** (``certified``, ``gap``, sources, …).
     With ``time_budget`` (seconds) the search becomes anytime: every stage gets a share of the time left
     and stops at its deadline, the stages from the simplex-chain search on stop a fifth of the budget early
-    so that the final generator heaviest-term bound keeps that time, and once the budget is spent the rest are
-    skipped and the best verified bracket so far is returned with ``budget_exhausted`` set. The coupled
-    search's ε-machine seed and the targeted line-split polish finish past their deadlines, so a run can
-    still overrun by those. The bidirectional build's retry ladder counts against the budget
-    (see :func:`~sofic.generators.bidirectional_build.build_bidirectional_with_ladder`).
+    so that the final generator heaviest-term bound (on a truncation, the second future-window pass) keeps
+    that time, and once the budget is spent the rest are skipped and the best verified bracket so far is
+    returned with ``budget_exhausted`` set. The coupled search's ε-machine seed, the first start of the exact
+    common information search and the targeted line-split polish finish past their deadlines, so a run can
+    still overrun by those. The bidirectional build counts against the budget: the first build stops at half
+    of it, which counts as an explosion, and the retry ladder stops at the end of it
+    (see :func:`~sofic.generators.bidirectional_build.try_build_bidirectional`).
     ``global_bound`` and ``global_bound_states`` are as in :func:`generative_model_from_bidirectional`.
     """
     start = time.monotonic()
@@ -1667,12 +1760,12 @@ def generative_model(
             time_budget=None if time_budget is None else max(0.0, time_budget - (time.monotonic() - start)),
             rng=rng,
         )
-    window_lower, window_log = None, []
+    window_lower, window_log, window_resume = None, [], None
     if build_meta["bidir_class"] == "truncated":
         stop = None
         if time_budget is not None:
             stop = time.monotonic() + _WINDOW_SHARE * max(0.0, time_budget - (time.monotonic() - start))
-        value, source, window_log = _future_window_bound(
+        value, source, window_log, window_resume = _future_window_bound(
             bidir.forward_machine, explicit=generator_caps, k_max=coverage_k_max, deadline=stop
         )
         window_lower = (value, source)
@@ -1712,6 +1805,7 @@ def generative_model(
         time_budget=time_budget,
         rng=rng,
         window_lower=window_lower,
+        window_resume=window_resume,
     )
     result.stages[:0] = [{"stage": "bidirectional build", **build_meta}, *window_log]
     return result
