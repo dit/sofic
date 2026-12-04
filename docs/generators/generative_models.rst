@@ -585,7 +585,8 @@ refinement, the certificate and the heights cut are not from the literature.
 
 The masters are numerically delicate. SCIP's spatial branch and bound on the logarithm itself
 :cite:`Vigerske2018` returned bounds above the entropy of a known generator on 13 of 406 three-state sides of binary
-3-state processes, by 0.09 to 1.86 bits on 6 of them, and certified one; the chords replace it. Creases that
+3-state processes, by 0.09 to 1.86 bits on 6 of them (certifying one) and by :math:`1.8 \times 10^{-6}` to
+:math:`2.6 \times 10^{-5}` on 7, and called the master infeasible on 3 more; the chords replace it. Creases that
 converge on a vertex leave cells as thin as :math:`10^{-7}` there, which are kept (without them the master loses the
 vertex's atom) and on which SCIP's LP can fail. A failed round is solved again without the linear shortcut for the
 cut terms, then with SCIP's numerics emphasis and the feasibility tolerance relaxed to :math:`10^{-8}` and to

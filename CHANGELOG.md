@@ -25,8 +25,8 @@ brute-force reference or a closed-form value and has a regression test.
   `certified`: the bounds hold for `C_g` only if some minimal generator is one-sided, which is open. The stage is
   skipped on truncated and exploding builds, for the Wyner objective, and without PySCIPOpt.
 - The masters avoid SCIP's spatial branch and bound on `-w log w`, which returned bounds above the entropy of a known
-  generator on 13 of 406 three-state sides of binary 3-state processes (by 0.09 to 1.86 bits on 6, and certified one
-  of those). A failed round, with an LP error or an "infeasible" verdict, is solved again without the linear shortcut,
+  generator on 13 of 406 three-state sides of binary 3-state processes (by 0.09 to 1.86 bits on 6, certifying one of
+  those, and by `1.8e-6` to `2.6e-5` on 7) and called the master infeasible on 3 more. A failed round, with an LP error or an "infeasible" verdict, is solved again without the linear shortcut,
   then with SCIP's numerics emphasis and feasibility tolerances of `1e-8` and `1e-7`; past those the master keeps its
   last solved round. Thin cells left at a vertex by creases that converge on it are kept: dropping them loses the
   vertex's atom.
