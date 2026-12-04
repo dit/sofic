@@ -50,13 +50,20 @@ bracket :math:`[\text{lower}, \text{upper}]` on the generative complexity
    :math:`K(P)` states, a minimal generator has that many states, so it enters ``lower`` as well (numerical).
    Otherwise it does not: no bound on the number of states of a minimal generator is known when :math:`p.\chi`
    is positive. SCIP's solution, polished by the belief-free search, is offered as a candidate.
+7. *Strassen bound* (opt-in, ``strassen_bound``; runs right after the simplex-chain search, with a quarter of the
+   remaining budget, or 30 s per side without one). On each side with at most three causal states, SCIP's lower
+   bound on the state entropy of the generators sufficient on that side, with any number of states
+   (:func:`~sofic.generators.strassen_bound.strassen_lower_bound`, seeded with the side's chain), is reported as
+   ``strassen_lower``, and ``strassen_certified`` when it meets that side's least value. It is not part of ``lower``:
+   it bounds :math:`C_g` only if some minimal generator is one-sided.
 
 *Truncated builds.* When the reverse ε-machine is infinite, the bidirectional machine is a finite truncation
 (``bidir_class`` ``"truncated"`` in the build stage, for bidirectional input as well). Its generators are
 word-verified against the forward machine, so ``upper`` holds for the process, but the lower bounds computed on it
 bound the truncation. :func:`generative_model` skips those stages (the excess entropy, stage 1, SCIP's dual bound on
-the exact path, the heaviest-term bounds and the restricted global bound's) and reports the larger future-window
-generator coverage bound at :math:`L = 2` and 3 (:func:`~sofic.generators.generator_problem_spec.window_spec`), a
+the exact path, the heaviest-term bounds, the restricted global bound and the Strassen bound) and reports the larger
+future-window generator coverage bound at :math:`L = 2` and 3
+(:func:`~sofic.generators.generator_problem_spec.window_spec`), a
 lower bound on :math:`C_g` :cite:`LohrAy2009` that needs only the forward machine, computed first with at most 30%
 of the budget. With a budget the searches then stop a fifth of it early, and a bracket still open gets a second pass
 with the time left: the branch and bound of the length with the larger bound resumes from its open boxes for ten
@@ -125,7 +132,7 @@ from sofic.generators.separating_generators import (
     support_bound_states,
     theorem_generator,
 )
-from sofic.generators.simplex_chains import simplex_chain_search
+from sofic.generators.simplex_chains import SimplexChainResult, simplex_chain_search
 from sofic.graph import ATTR_EMISSION, ATTR_PROB, TransitionGraph
 
 _MAX_RECTANGLES = 7
@@ -184,6 +191,10 @@ _LOOKAHEAD_MAX_STATES = 64
 # Seconds per side of the simplex-chain search when there is no budget (on the 3-state archive half the final
 # generators came within 0.6 s and 90% within 8 s); with one, the search gets a quarter of what is left.
 _SIMPLEX_CHAIN_SECONDS = 2.0
+# The Strassen bound adds at most this many cuts per side, and gets this many seconds per side when there is no
+# budget; with one, it gets a quarter of what is left.
+_STRASSEN_CUTS = 30
+_STRASSEN_SECONDS = 30.0
 
 
 def _entropy(p: np.ndarray) -> float:
@@ -221,6 +232,13 @@ class GenerativeModelResult:
     most ``restricted_states`` states only (:func:`~sofic.generators.global_bound.generator_global_bound`). It is
     numerical, and it is not part of ``lower`` or ``certified``, since a minimal generator might have more
     states, except when the cryptic order is at most 1 and ``restricted_states`` is at least :math:`K(P)`.
+
+    ``strassen_lower`` (set by the opt-in ``strassen_bound`` stage) maps each side (``"reverse"``, ``"forward"``) to a
+    lower bound on the state entropy of the generators that are sufficient on that side, with any number of states
+    (:func:`~sofic.generators.strassen_bound.strassen_lower_bound`), and ``strassen_certified`` says whether the side's
+    bound is that side's least value (to 1e-6). Sides with more than three causal states are left out. The bounds are
+    numerical, and not part of ``lower`` or ``certified``: they bound :math:`C_g` only if some minimal generator is
+    one-sided, which is open.
     """
 
     model: CoupledGenerativeModel
@@ -243,6 +261,8 @@ class GenerativeModelResult:
     decomposition: dict[str, Any] | None = None
     restricted_lower: float | None = None
     restricted_states: int | None = None
+    strassen_lower: dict[str, float] | None = None
+    strassen_certified: dict[str, bool] | None = None
 
     @property
     def certified(self) -> bool:
@@ -281,6 +301,8 @@ def _reliability_summary(result: GenerativeModelResult) -> dict[str, Any]:
         "structure": result.structure,
         "restricted_lower": result.restricted_lower,
         "restricted_states": result.restricted_states,
+        "strassen_lower": result.strassen_lower,
+        "strassen_certified": result.strassen_certified,
     }
 
 
@@ -523,6 +545,7 @@ def _forward_only_result(
     hmm_search: bool,
     hmm_search_starts: int,
     global_bound: bool,
+    strassen_bound: bool,
     reproduction_atol: float,
     time_budget: float | None,
     rng: np.random.Generator | None,
@@ -548,7 +571,11 @@ def _forward_only_result(
     )
     for entry in window_log:
         log.append(entry)
-    for stage in (*_REVERSE_STAGES, *(("restricted global bound",) if global_bound else ())):
+    optional = (
+        *(("restricted global bound",) if global_bound else ()),
+        *(("Strassen bound",) if strassen_bound else ()),
+    )
+    for stage in (*_REVERSE_STAGES, *optional):
         log.append({"stage": stage, "skipped": "needs the reverse ε-machine"})
 
     mats = symbol_matrices(forward.to_mealy())
@@ -747,6 +774,7 @@ def _bracket_search(
     simplex_chains: bool = True,
     global_bound: bool = False,
     global_bound_states: int | None = None,
+    strassen_bound: bool = False,
     generator_caps: int = 2,
     targeted: bool = True,
     entropy_sweep_starts: int = 80,
@@ -1058,6 +1086,7 @@ def _bracket_search(
 
     # the stages above share the whole budget; the ones from here to the final bound leave the reserve
     deadline = None if end is None else end - reserve
+    chains: list[SimplexChainResult] = []
     if simplex_chains and "chains" in stages and not wyner and not out_of_time("simplex-chain search"):
         stage_deadline = share(0.25)
         chains = simplex_chain_search(
@@ -1078,6 +1107,39 @@ def _bracket_search(
         early = maybe_return_early()
         if early is not None and early.certified:
             return _finalize_result(early)
+
+    strassen_lower: dict[str, float] | None = None
+    strassen_certified: dict[str, bool] | None = None
+    if strassen_bound and (wyner or truncated):
+        reason = "it bounds the state entropy" if wyner else "the bidirectional machine is a truncation"
+        log.append({"stage": "Strassen bound", "skipped": reason})
+    elif strassen_bound and not out_of_time("Strassen bound"):
+        from sofic.generators.strassen_bound import strassen_lower_bound
+
+        stage_deadline = share(0.25)
+        try:
+            bounds = strassen_lower_bound(
+                problem,
+                chains=chains,
+                max_cuts=_STRASSEN_CUTS,
+                seconds=_STRASSEN_SECONDS if stage_deadline is None else math.inf,
+                deadline=stage_deadline,
+            )
+        except ImportError as exc:
+            log.append({"stage": "Strassen bound", "skipped": str(exc)})
+        else:
+            strassen_lower = {b.side: b.lower for b in bounds}
+            strassen_certified = {b.side: b.certified for b in bounds}
+            log.append(
+                {
+                    "stage": "Strassen bound",
+                    "lower": strassen_lower,
+                    "certified": strassen_certified,
+                    "cuts": {b.side: b.cuts for b in bounds},
+                    "stop": {b.side: b.stop for b in bounds},
+                    "skipped sides": [side for side in ("reverse", "forward") if side not in strassen_lower],
+                }
+            )
 
     kappa_plus = kappa[0] if kappa is not None else math.inf
     if (
@@ -1484,6 +1546,7 @@ def _bracket_search(
     if result is None:
         raise StochasticValidationError(f"{objective} generator search: no candidate reproduced the source process")
     result.restricted_lower, result.restricted_states = restricted_lower, restricted_states
+    result.strassen_lower, result.strassen_certified = strassen_lower, strassen_certified
     # last, so it aims at the verified upper bound and gets the whole remaining budget
     deadline = end
     max_dims = _HEAVIEST_TERM_MAX_DIMS if deadline is None else _GENERATOR_HEAVIEST_TERM_MAX_DIMS
@@ -1559,6 +1622,7 @@ def generative_model_from_bidirectional(
     simplex_chains: bool = True,
     global_bound: bool = False,
     global_bound_states: int | None = None,
+    strassen_bound: bool = False,
     generator_caps: int = 2,
     targeted: bool = True,
     entropy_sweep_starts: int = 80,
@@ -1576,8 +1640,10 @@ def generative_model_from_bidirectional(
     ``global_bound`` (needs PySCIPOpt, ``pip install sofic[global]``) adds the restricted global bound for
     generators with at most ``global_bound_states`` states, reported as ``restricted_lower``; see
     :class:`GenerativeModelResult`. The default, :math:`\\min(|S^+|, |S^-|) + 1`, is a convention, not a bound:
-    minimal generators can need more states. The lower bounds are computed on ``bidir``, so on a truncation they
-    bound the truncation, not the process; :func:`generative_model` handles that case.
+    minimal generators can need more states. ``strassen_bound`` (also PySCIPOpt) adds the Strassen bound on
+    one-sided generators of every size, reported per side as ``strassen_lower`` and ``strassen_certified``. The lower
+    bounds are computed on ``bidir``, so on a truncation they bound the truncation, not the process;
+    :func:`generative_model` handles that case.
     """
     return _bracket_search(
         bidir,
@@ -1601,6 +1667,7 @@ def generative_model_from_bidirectional(
         simplex_chains=simplex_chains,
         global_bound=global_bound,
         global_bound_states=global_bound_states,
+        strassen_bound=strassen_bound,
         generator_caps=generator_caps,
         targeted=targeted,
         entropy_sweep_starts=entropy_sweep_starts,
@@ -1704,6 +1771,7 @@ def generative_model(
     simplex_chains: bool = True,
     global_bound: bool = False,
     global_bound_states: int | None = None,
+    strassen_bound: bool = False,
     generator_caps: int = 2,
     targeted: bool = True,
     entropy_sweep_starts: int = 80,
@@ -1740,7 +1808,8 @@ def generative_model(
     still overrun by those. The bidirectional build counts against the budget: the first build stops at half
     of it, which counts as an explosion, and the retry ladder stops at the end of it
     (see :func:`~sofic.generators.bidirectional_build.try_build_bidirectional`).
-    ``global_bound`` and ``global_bound_states`` are as in :func:`generative_model_from_bidirectional`.
+    ``global_bound``, ``global_bound_states`` and ``strassen_bound`` are as in
+    :func:`generative_model_from_bidirectional`.
     """
     start = time.monotonic()
     try:
@@ -1756,6 +1825,7 @@ def generative_model(
             hmm_search=hmm_search,
             hmm_search_starts=hmm_search_starts,
             global_bound=global_bound,
+            strassen_bound=strassen_bound,
             reproduction_atol=reproduction_atol,
             time_budget=None if time_budget is None else max(0.0, time_budget - (time.monotonic() - start)),
             rng=rng,
@@ -1793,6 +1863,7 @@ def generative_model(
         simplex_chains=simplex_chains,
         global_bound=global_bound,
         global_bound_states=global_bound_states,
+        strassen_bound=strassen_bound,
         generator_caps=generator_caps,
         targeted=targeted,
         entropy_sweep_starts=entropy_sweep_starts,
