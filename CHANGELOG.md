@@ -5,6 +5,38 @@
 A second correctness review: every fix below was reproduced against a
 brute-force reference or a closed-form value and has a regression test.
 
+### Strassen bound on one-sided generators
+
+- New `sofic.generators.strassen_bound`: `strassen_lower_bound(bidir)` bounds from below the state entropy of every
+  generator that is sufficient on one side, with any number of states (optional dependency,
+  `pip install sofic[global]`). A reverse-sufficient generator is a law on the simplex of beliefs on the reverse
+  causal states that dominates its image under the belief updates in convex order (Strassen 1965), so it passes every
+  concave piecewise-linear cut; the bound is the least entropy over laws with the right mean that pass the cuts, found
+  by cutting planes from the canonical-heights cut of the side's chain. Each master puts one atom in each cell of the
+  cuts' common refinement and replaces `-w log2 w` by its chords, refined at the minimizer: a mixed-integer linear
+  program with an SOS2 constraint per cell (Beale & Tomlin 1970), solved by SCIP. Separation is the most violated
+  hinge on the segment, and on the triangle the most violated ridge, then the coupling LP's Farkas cut. Sides with
+  more than three causal states are skipped. `StrassenBoundResult.certified` says that SCIP solved the last master,
+  that its minimizer passed separation and the martingale-coupling LP (so it is the law of a generator), and that its
+  entropy is within `1e-6` of `lower`; the side's one-sided value is then in `[lower, value]`.
+- `generative_model(..., strassen_bound=True)` runs it right after the simplex-chain search, seeded with its chains,
+  with a quarter of the remaining budget (30 s per side without one) and at most 30 cuts per side, and reports
+  `strassen_lower` and `strassen_certified` per side, also in the reliability summary. Neither enters `lower` or
+  `certified`: the bounds hold for `C_g` only if some minimal generator is one-sided, which is open. The stage is
+  skipped on truncated and exploding builds, for the Wyner objective, and without PySCIPOpt.
+- The masters avoid SCIP's spatial branch and bound on `-w log w`, which returned bounds above the entropy of a known
+  generator on 13 of 406 three-state sides of binary 3-state processes (by 0.09 to 1.86 bits on 6, certifying one of
+  those, and by `1.8e-6` to `2.6e-5` on 7) and called the master infeasible on 3 more. A failed round, with an LP error or an "infeasible" verdict, is solved again without the linear shortcut,
+  then with SCIP's numerics emphasis and feasibility tolerances of `1e-8` and `1e-7`; past those the master keeps its
+  last solved round. Thin cells left at a vertex by creases that converge on it are kept: dropping them loses the
+  vertex's atom.
+- Validation, 30 cuts per side. On the 406 sides, 120 s each, no bound rose above the census generator's entropy
+  (the largest difference is `-6e-9`); 2 sides were certified, 10 came within `1e-6`, and the median bound is 0.88
+  of the value. Of 133 open `C_g` brackets of small ε-machines, both sides were bounded on 66 (63 have a side with
+  more than three causal states): the bound raised the lower end of 3 and closed `s3-n2-t0012-d4`, certified on
+  both sides, and rose above no upper end. On 30 two-state processes, 600 s per side certified 5 and came within
+  `1e-6` of 7.
+
 ### Drawing from a terminal
 
 - `draw()` with no filename shows the diagram: inline in terminals that support the kitty graphics protocol (kitty,
