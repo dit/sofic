@@ -5,6 +5,18 @@
 A second correctness review: every fix below was reproduced against a
 brute-force reference or a closed-form value and has a regression test.
 
+### Bidirectional state pairing
+
+- `BidirectionalEpsilonMachine.from_forward` (and `to_bidirectional()`) no longer pairs forward and reverse causal
+  states according to `PYTHONHASHSEED`. For the alternating biased coins the Eq. (15) graph has two closed components
+  with the right marginals and the same anatomy gap: the true joint, and the one with the forward labels swapped. The
+  tie fell to the `repr` of the reverse state labels, which vary with the hash seed, and five of the seeds 0–7 gave the
+  swapped joint. Information measures were unaffected, but the joint's forward coordinate no longer matched
+  `forward_machine`: started from `π(A, ·) / π⁺(A)`, the bidirectional machine emitted with state `B`'s coin, and
+  word probabilities given a forward state were off by up to 0.3. The selector now keeps only components whose
+  forward states emit as the forward machine does, `Σ_γ π(α, γ) Pr(x | (α, γ)) = π⁺(α) Pr(x | α)`, before the
+  anatomy-gap and support tie-breaks.
+
 ### Strassen bound on one-sided generators
 
 - New `sofic.generators.strassen_bound`: `strassen_lower_bound(bidir)` bounds from below the state entropy of every

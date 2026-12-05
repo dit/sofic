@@ -3,14 +3,20 @@
 from __future__ import annotations
 
 import math
+import os
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
-from sofic.examples import even_process, golden_mean
+from sofic.examples import alternating_biased_coins, even_process, golden_mean
 from sofic.exceptions import StochasticValidationError
 from sofic.generators import bidirectional_construction as bc
 from sofic.generators.bidirectional_construction import infer_reverse_epsilon_machine
+from sofic.generators.bidirectional_epsilon_machine import BidirectionalEpsilonMachine
 from sofic.generators.epsilon_machine import EpsilonMachine
+from sofic.generators.reversal import time_reverse_stochastic
 from sofic.graph import ATTR_EMISSION, ATTR_FUTURE_SYMBOL, ATTR_PROB, TransitionGraph
 
 
@@ -127,3 +133,56 @@ def test_symbolic_stationary_state_probabilities():
     )
     probs = bc._stationary_state_probabilities(machine)
     assert sp.simplify(probs["A"] - 1 / (1 + p)) == 0
+
+
+def _forward_word_error(length: int) -> float:
+    """Largest gap, over words of ``length``, between ``Pr(w | S⁺ = α)`` from the forward
+    machine and from the bidirectional machine started in ``π(α, ·) / π⁺(α)``."""
+    forward = alternating_biased_coins(0.5, 0.2)
+    bidir = BidirectionalEpsilonMachine.from_forward(forward)
+    joint = bidir.joint_distribution()
+    error = 0.0
+    for alpha in forward.states():
+        mass = {state: p for state, p in joint.items() if state[0] == alpha}
+        start = {state: p / sum(mass.values()) for state, p in mass.items()}
+        expected = forward.word_probabilities(length, start=alpha)
+        actual = bidir.word_probabilities(length, start=start)
+        for word in expected.keys() | actual.keys():
+            error = max(error, abs(expected.get(word, 0.0) - actual.get(word, 0.0)))
+    return error
+
+
+def test_forward_emission_mismatch_rejects_the_out_of_phase_component():
+    """The alternating biased coins have two closed Eq. (15) components with the right
+    marginals; in the out-of-phase one, each forward state emits with the other coin."""
+    forward = alternating_biased_coins(0.5, 0.2)
+    reverse = bc._relabel_collision_free(infer_reverse_epsilon_machine(forward), forward)
+    graph = bc._build_eq15_graph(
+        forward, time_reverse_stochastic(reverse), sources=bc._compatible_pairs(forward, reverse)
+    )
+    pi_plus = bc._stationary_state_probabilities(forward)
+    joints = [
+        bc._joint_pi_on_pair_subset(graph, sorted(component, key=repr))
+        for component in bc._undirected_components(graph)
+    ]
+    errors = sorted(bc._forward_emission_mismatch(graph, joint, forward, pi_plus) for joint in joints if joint)
+    assert errors == [pytest.approx(0.0, abs=1e-12), pytest.approx(0.15)]
+
+
+def test_bidirectional_machine_reproduces_forward_words():
+    assert _forward_word_error(6) < 1e-12
+
+
+def test_bidirectional_pairing_does_not_depend_on_the_hash_seed():
+    """The out-of-phase component used to win on the ``repr`` of the reverse state labels,
+    which depend on ``PYTHONHASHSEED``."""
+    script = f"import runpy; print(runpy.run_path({str(Path(__file__))!r})['_forward_word_error'](6))"
+    for seed in range(8):
+        out = subprocess.run(
+            [sys.executable, "-c", script],
+            env={**os.environ, "PYTHONHASHSEED": str(seed)},
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        assert float(out.stdout.strip()) < 1e-12, f"PYTHONHASHSEED={seed}"
