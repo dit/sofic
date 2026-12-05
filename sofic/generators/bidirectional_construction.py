@@ -396,6 +396,42 @@ def _joint_marginal_mismatch(
     return error
 
 
+def _forward_emission_mismatch(
+    graph: TransitionGraph,
+    joint: dict[tuple[Hashable, Hashable], Any],
+    forward: EpsilonMachine,
+    pi_plus: dict[Hashable, Any],
+) -> float:
+    """Max abs deviation of ``joint``'s forward-state emissions from the forward machine's.
+
+    On the true joint class ``Σ_γ π(α, γ) Pr(x | (α, γ)) = π⁺(α) Pr(x | α)``.  The Eq. (15)
+    weights come from the reverse machine alone, so a closed component can match both
+    stationary marginals while pairing the forward and reverse states out of phase (the
+    alternating biased coins); its forward states then emit with the reverse machine's
+    probabilities and fail this check.
+    """
+    joint_mass: dict[tuple[Hashable, Any], list[Any]] = defaultdict(list)
+    for state, mass in joint.items():
+        for transition in graph.out_transitions(state):
+            symbol = transition.data.get(ATTR_EMISSION)
+            joint_mass[(state[0], symbol)].append(as_prob(mass) * as_prob(transition.data.get(ATTR_PROB, 0.0)))
+
+    forward_mass: dict[tuple[Hashable, Any], list[Any]] = defaultdict(list)
+    for alpha in {state[0] for state in joint}:
+        weight = as_prob(pi_plus.get(alpha, 0))
+        for transition in forward.graph.out_transitions(alpha):
+            symbol = transition.data.get(ATTR_EMISSION)
+            forward_mass[(alpha, symbol)].append(weight * as_prob(transition.data.get(ATTR_PROB, 0.0)))
+
+    error = 0.0
+    for key in set(joint_mass) | set(forward_mass):
+        error = max(
+            error,
+            _abs_marginal_error(sum_probs(joint_mass.get(key, [])), sum_probs(forward_mass.get(key, []))),
+        )
+    return error
+
+
 def _joint_pi_minimum_support(
     graph: TransitionGraph,
     forward: EpsilonMachine,
@@ -412,9 +448,13 @@ def _joint_pi_minimum_support(
     closed recurrent component (e.g. the Nemo process, which admits a spurious
     all-``0`` period-3 cycle alongside the genuine 6-state machine), the correct
     class is the one whose forward/reverse marginals equal the forward/reverse
-    causal-state stationary distributions.  Among marginal-matching components the
-    information-anatomy identity ``h_μ = b_μ + r_μ`` and then the support size break
-    remaining ties; if none match we fall back to the smallest-mismatch component.
+    causal-state stationary distributions.  Among marginal-matching components we
+    keep those whose forward states emit as the forward machine does
+    (:func:`_forward_emission_mismatch`), which rejects out-of-phase pairings with
+    the right marginals; the information-anatomy identity ``h_μ = b_μ + r_μ`` and
+    then the support size break remaining ties.  If no component matches we fall
+    back to the smallest-mismatch component, and if none emits consistently, to the
+    marginal-matching pool.
     """
     pairs = [state for state in graph.states() if isinstance(state, tuple) and len(state) == 2]
     if not pairs:
@@ -447,6 +487,14 @@ def _joint_pi_minimum_support(
     else:
         matching = [candidate for candidate in candidates if candidate[0] <= marginal_tol]
     pool = matching or [min(candidates, key=lambda candidate: candidate[0])]
+    emission_errors = [_forward_emission_mismatch(graph, candidate[3], forward, pi_plus) for candidate in pool]
+    if all_symbolic:
+        consistent = [candidate for candidate, error in zip(pool, emission_errors, strict=True) if error == 0.0]
+    else:
+        consistent = [
+            candidate for candidate, error in zip(pool, emission_errors, strict=True) if error <= marginal_tol
+        ]
+    pool = consistent or pool
     # Anatomy gaps that agree to round-off are ties; comparing them exactly made
     # the choice depend on the platform's floating-point kernels.
     best_gap = min(candidate[1] for candidate in pool)
