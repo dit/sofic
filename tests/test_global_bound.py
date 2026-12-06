@@ -51,6 +51,19 @@ def test_golden_mean_bound_is_the_statistical_complexity(scip) -> None:
     assert two.lower == pytest.approx(two.dual_bound - two.slack)
 
 
+def test_entropy_models(scip) -> None:
+    bidir = _bidir(_two_state(*GOLDEN_MEAN))
+    log = gb.generator_global_bound(bidir, 2)
+    assert log.entropy == "log" and log.status == "optimal" and log.rounds == 1 and log.chord_gap is None
+    assert log.slack == pytest.approx(2 * 1e-7 * math.log2(1e7))
+    chords = gb.generator_global_bound(bidir, 2, entropy="chords")
+    assert chords.status == "optimal" and chords.slack == 0.0
+    assert chords.chord_gap <= gb._CHORD_TOL and chords.rounds < gb._MAX_ROUNDS  # the refinement finished
+    assert C_MU_GOLDEN - 1e-4 <= chords.lower <= C_MU_GOLDEN + 1e-9
+    with pytest.raises(ValueError, match="entropy"):
+        gb.generator_global_bound(bidir, 2, entropy="exact")
+
+
 @pytest.mark.parametrize("presolve", [True, False])
 def test_presolve_off_also_turns_off_symmetry(scip, presolve) -> None:
     m = scip.Model()

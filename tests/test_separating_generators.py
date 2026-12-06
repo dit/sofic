@@ -201,9 +201,41 @@ def test_scip_second_opinion(scip) -> None:
     assert second.status == "optimal" and second.primal == pytest.approx(value, abs=1e-5)
     assert value - 1e-4 <= second.lower <= value
     candidates, lower, _ = sg._scip_component(JOINT_52, 3, 60.0)
-    assert lower <= value + 1e-9
+    assert lower <= value + 1e-8
     A, R, residual = sg._polish(JOINT_52, candidates, 3, 2, np.random.default_rng(0))
     assert residual <= 1e-12 and _h(A.sum(axis=1)) == pytest.approx(value, abs=1e-9)
+
+
+def test_chords_keep_the_optimum_obbt_cut_off(scip) -> None:
+    """On SCIP's entropy expression, OBBT cut joint 52's optimum off at k = 3 ("optimal" 1.447803, when the entropy
+    variables were created first); the default leaves OBBT off, and the chords lie below the entropy and give the
+    exact common information even with OBBT on."""
+    from sofic.generators.generator_bounds import one_wide_exact_common_information
+    from sofic.generators.global_bound import separating_global_bound
+
+    value = one_wide_exact_common_information(JOINT_52, atol=1e-13).value
+    default = separating_global_bound(JOINT_52, 3)
+    assert default.entropy == "log" and default.status == "optimal"
+    assert default.primal == pytest.approx(value, abs=1e-5) and default.lower <= value
+    res = separating_global_bound(JOINT_52, 3, entropy="chords", obbt=True)
+    assert res.slack == 0.0 and res.chord_gap <= 1e-9
+    assert res.status == "optimal" and res.primal == pytest.approx(value, abs=1e-6)
+    assert value - 1e-6 <= res.lower <= value + 1e-8  # no slack on the chords: SCIP's tolerances only
+    kumar = separating_global_bound(KUMAR_2, 2, entropy="chords", presolve=False)
+    assert kumar.status == "optimal" and 1.0 - 1e-6 <= kumar.lower <= 1.0 + 1e-8
+
+
+@settings(max_examples=8, deadline=None, suppress_health_check=[HealthCheck.too_slow])
+@given(st.integers(2, 3), st.integers(2, 3), st.integers(1, 3), st.integers(0, 2**32 - 1))
+def test_chord_bound_is_below_every_decomposition(rows, cols, terms, seed) -> None:
+    pytest.importorskip("pyscipopt")
+    from sofic.generators.global_bound import separating_global_bound
+
+    rng = np.random.default_rng(seed)
+    A = rng.dirichlet(np.ones(terms))[:, None] * rng.dirichlet(np.ones(rows), size=terms)
+    R = rng.dirichlet(np.ones(cols), size=terms)
+    res = separating_global_bound(A.T @ R, terms, time_limit=20, entropy="chords")
+    assert res.lower <= _h(A.sum(axis=1)) + 1e-8
 
 
 def test_full_support_component_uses_scip(scip) -> None:

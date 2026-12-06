@@ -298,7 +298,7 @@ def _scip_component(P: np.ndarray, k: int, time_limit: float) -> tuple[list, flo
 
     runs = {
         "default": separating_global_bound(P, k, time_limit=time_limit),
-        "second": separating_global_bound(P, k, time_limit=time_limit, presolve=False, obbt=False),
+        "second": separating_global_bound(P, k, time_limit=time_limit, entropy="chords", presolve=False),
     }
     if runs["default"].status == "infeasible" and runs["second"].status != "infeasible":
         runs["default"] = runs["second"]
