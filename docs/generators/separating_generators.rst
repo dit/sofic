@@ -68,9 +68,12 @@ over decompositions with the component's :math:`K` terms
 SCIP needs a second opinion. On Kumar, Li and El Gamal's Example 2, the erasure joint
 :math:`\begin{pmatrix} 0.05 & 0 & 0.45 \\ 0 & 0.05 & 0.45 \end{pmatrix}`, presolve declares the model with
 :math:`k = 2` infeasible, though :math:`W = S^+` is feasible. On the :math:`3 \times 3` joint with five cells in
-``tests/test_separating_generators.py``, optimization-based bound tightening (OBBT) at :math:`k = 3` cuts off the
-optimum and SCIP reports "optimal" at :math:`1.447803`, above a feasible :math:`1.343763`. With presolve and OBBT
-off (``presolve=False, obbt=False``) both come out right. Each component therefore runs both settings, an
+``tests/test_separating_generators.py``, optimization-based bound tightening (OBBT) at :math:`k = 3` cut off the
+optimum and SCIP reported "optimal" at :math:`1.447803`, above a feasible :math:`1.343763`. Whether it does depends
+on details as small as the order in which the model's variables are created, so OBBT is off by default. The second
+opinion (``entropy="chords", presolve=False``) turns presolve off and replaces SCIP's entropy expression by its
+chords, an SOS2 constraint :cite:`Beale1970` refined at the minimizer; the chords lie below the entropy, so its dual
+bound holds for the entropy itself. Both joints come out right under it. Each component therefore runs both settings, an
 "infeasible" counts as no bound (a decomposition with :math:`K` terms always exists), and the smaller dual bound is
 the component's lower bound. SCIP's primal solutions satisfy the constraints only to about :math:`10^{-6}`, which
 can put their entropy below the true optimum, so each is reduced, projected onto exact decompositions by least

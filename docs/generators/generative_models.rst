@@ -529,8 +529,12 @@ bound is known, and :math:`\min(|S^+|, |S^-|) + 1` is not one: the skip-one chai
 `Supports without 2 × 2 rectangles`_) needs :math:`|S^+| + 2` states. When both persistent
 crypticities vanish (cryptic order at most 1), ``k`` equal to :math:`K(P)` suffices
 (:doc:`separating_generators`). It is also numerical, not a certificate: the equations with data on the right-hand side are relaxed by ``data_tol``, and SCIP
-works to its own tolerances, and its presolve and optimization-based bound tightening can go wrong
-(``presolve=False, obbt=False`` gives a second opinion; see :doc:`separating_generators`).
+works to its own tolerances, and its presolve and optimization-based bound tightening can go wrong.
+Bound tightening is off by default (``obbt=True`` turns it on, which can close a bound several times
+faster), and ``entropy="chords", presolve=False`` gives a second opinion: each entropy term is replaced
+by its chords, an SOS2 constraint :cite:`Beale1970` refined at the minimizer, which lie below the
+entropy, so the dual bound holds for the entropy itself (see :doc:`separating_generators`). SCIP takes
+several times longer on the chords.
 :func:`~sofic.generators.global_bound.separating_global_bound` is the static version, over separating
 decompositions with ``k`` terms. SCIP's solution satisfies necessary conditions only;
 :func:`~sofic.generators.hmm_search.hmm_generator_search` with ``initial`` polishes it into a

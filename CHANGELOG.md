@@ -49,6 +49,26 @@ brute-force reference or a closed-form value and has a regression test.
   both sides, and rose above no upper end. On 30 two-state processes, 600 s per side certified 5 and came within
   `1e-6` of 7.
 
+### Global bounds: bound tightening off, chords as the second opinion
+
+- `generator_global_bound` and `separating_global_bound` take `entropy="log"` (the default, SCIP's entropy
+  expression) or `entropy="chords"`. The chords replace each `-w log2 w` by its chords on a grid of masses, an SOS2
+  constraint (Beale & Tomlin 1970), and solve again with the minimizer's weights added to the grids, each round
+  warm-started from the last, until the chords meet the entropy to `1e-9`. They lie below the entropy, so the dual
+  bound and an "infeasible" verdict hold for the entropy itself and `slack` is 0. Results carry `entropy`, `rounds`
+  and `chord_gap`.
+- `obbt` now defaults to `False`. On SCIP's entropy expression, bound tightening cut the optimum off a 3 x 3 joint at
+  `k = 3` ("optimal" 1.447803 against a feasible 1.343763) while the entropy variables were created first, and
+  whether it does depends on details as small as the model's variable order. The second opinion of
+  `separating_decomposition` is now `entropy="chords", presolve=False` (it was `presolve=False, obbt=False`).
+- Validation. On the restricted global bound at `K(P)` of 29 small processes (240 s each, about 12 runs at a time),
+  the chords never rose above a known generator's entropy by more than `6e-7` (SCIP's feasibility tolerance), but
+  they were at least 3.6 times slower than the entropy expression with bound tightening wherever both finished, and
+  closed 1 of the brackets it closed 6 of. With bound tightening off, the entropy expression took 1.2 to 4.4 times
+  as long on 9 closable brackets and did not finish 3 of them in 240 s, 2 of which it finished with bound tightening
+  on. On the static bound of 3 joints at `k = 5` the chords took 3 to 15 times as long, and all three settings agreed
+  to `1e-5`.
+
 ### Drawing from a terminal
 
 - `draw()` with no filename shows the diagram: inline in terminals that support the kitty graphics protocol (kitty,
