@@ -11,6 +11,7 @@ import pytest
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 from scipy.optimize import linprog
+from scipy.spatial import ConvexHull
 
 from sofic.examples import golden_mean, golden_mean_bidirectional
 from sofic.examples.epsilon_machines import from_symbol_matrices
@@ -60,6 +61,20 @@ def _census_triangle() -> _GeneratorProblem:
         1: np.array([[0.0, 1.0, 0.0], [1 - a, 0.0, 0.0], [1 - b, 0.0, 0.0]]),
     }
     return _GeneratorProblem(BidirectionalEpsilonMachine.from_forward(from_symbol_matrices((0, 1, 2), (0, 1), mats)))
+
+
+@functools.cache
+def _period_four(q: float = 1.0) -> _GeneratorProblem:
+    """Four phases in a cycle, each emitting 0 except the last, which emits 1 with probability ``q``. Unifilar and
+    counifilar, so the causal states are the phases on both sides and the cryptic order is 0: the ε-machine is a
+    reverse-sufficient minimal generator, and the reverse one-sided value is ``C_g = log2 4``."""
+    mats = {0: np.zeros((4, 4)), 1: np.zeros((4, 4))}
+    for i in range(3):
+        mats[0][i, i + 1] = 1.0
+    mats[0][3, 0], mats[1][3, 0] = 1.0 - q, q
+    return _GeneratorProblem(
+        BidirectionalEpsilonMachine.from_forward(from_symbol_matrices(tuple(range(4)), (0, 1), mats))
+    )
 
 
 def _side(which: str, p: float = 0.836, q: float = 0.788) -> tuple[sc._Side, np.ndarray]:
@@ -231,12 +246,59 @@ def test_the_cells_are_the_affine_pieces_of_the_cuts(which, p, q, seed):
             pytest.fail(f"no cell holds {y}")
 
 
+@_SETTINGS
+@given(st.integers(0, 2**31 - 1), st.integers(1, 3))
+def test_the_polytope_cells_are_the_polygon_cells_on_the_triangle(seed, n_cuts):
+    rng = np.random.default_rng(seed)
+    cuts = [_random_cut(rng, 3, int(rng.integers(1, 4))) for _ in range(n_cuts)]
+    polygons = {tuple(sorted(active.items())): V for V, active in sb._cells(3, cuts, polytopes=False)}
+    polytopes = {tuple(sorted(active.items())): V for V, active in sb._cells(3, cuts, polytopes=True)}
+    assert polygons.keys() == polytopes.keys()
+    for key, V in polygons.items():
+        W = polytopes[key]
+        D = np.abs(V[:, None, :] - W[None, :, :]).max(axis=2)
+        assert len(V) == len(W) and D.min(axis=1).max() < 1e-12 and D.min(axis=0).max() < 1e-12
+
+
+@_SETTINGS
+@given(st.sampled_from([4, 5]), st.integers(0, 2**31 - 1), st.integers(1, 3))
+def test_the_polytope_cells_partition_the_simplex_and_every_cut_is_affine_on_them(m, seed, n_cuts):
+    """The volumes sum to the simplex's, a random point lies in exactly one cell, and on each cell the piece the cell
+    records is the least."""
+    rng = np.random.default_rng(seed)
+    cuts = [_random_cut(rng, m, int(rng.integers(1, 4))) for _ in range(n_cuts)]
+    cells = sb._cells(m, cuts)
+    basis = sb._tangent(m)
+    hulls = [ConvexHull((V - 1.0 / m) @ basis) for V, _ in cells]
+    assert sum(h.volume for h in hulls) == pytest.approx(ConvexHull((np.eye(m) - 1.0 / m) @ basis).volume, rel=1e-9)
+    for y in rng.dirichlet(np.ones(m), size=20):
+        z = np.append((y - 1.0 / m) @ basis, 1.0)
+        assert sum(bool((h.equations @ z <= 1e-12).all()) for h in hulls) == 1
+    for V, active in cells:
+        Y = rng.dirichlet(np.ones(len(V)), size=10) @ V
+        for j, cut in enumerate(cuts):
+            assert (Y @ cut.A[active[j]] + cut.b[active[j]] <= cut.U(Y) + 1e-9).all()
+
+
 @pytest.mark.parametrize("gap", [1e-5, 1e-7, 1e-9])
 def test_a_crease_near_a_vertex_keeps_the_sliver_at_the_vertex(gap):
     """The corner a crease cuts off near a vertex is a cell however thin: it holds the vertex atom."""
     cells = sb._cells(3, [sb._ridge(np.array([0.0, 1.0, 0.0]), 1 - gap)])
     vertex = np.array([0.0, 1.0, 0.0])
     assert any(active[0] == 1 and np.abs(V - vertex).sum(axis=1).min() == 0.0 for V, active in cells)
+
+
+def test_a_cell_with_a_vertex_on_more_facets_than_the_dimension():
+    """Cutting the corner ``e_0`` off the face opposite ``e_3`` leaves a square pyramid, whose apex ``e_3`` lies on
+    four of its five facets."""
+    H = np.vstack([-np.eye(4), [[1.0, -1.0, -1.0, 0.0]]])
+    part = sb._polytope(H)
+    assert part is not None
+    V, rows = part
+    pyramid = np.array([[0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1], [0.5, 0.5, 0, 0], [0.5, 0, 0.5, 0]])
+    D = np.abs(V[:, None, :] - pyramid[None, :, :]).max(axis=2)
+    assert len(V) == 5 and D.min(axis=0).max() < 1e-12
+    assert np.array_equal(rows, H)
 
 
 @_SETTINGS
@@ -296,6 +358,36 @@ def test_the_bound_stays_below_the_causal_states_entropy_on_a_census_triangle(sc
     for before, entry in zip(res.log, res.log[1:], strict=False):
         if "value" in entry:
             assert entry["value"] >= before["lower"] - 1e-6
+
+
+def test_the_bound_certifies_a_four_state_side(scip):
+    """The reverse side of the period-4 process has four causal states; the bound certifies its value, log2 4."""
+    problem = _period_four()
+    chains = sc.simplex_chain_search(problem, sides=("reverse",), seconds=2.0, rng=np.random.default_rng(0))
+    (res,) = sb.strassen_lower_bound(problem, sides=("reverse",), chains=chains, max_cuts=30, seconds=60.0)
+    assert res.certified and res.stop == "passes separation" and res.lower == pytest.approx(2.0, abs=1e-6)
+    assert all(entry["corners"] >= 4 * entry["cells"] for entry in res.log)
+
+
+@pytest.mark.slow
+def test_the_bound_certifies_a_noisy_four_state_side(scip):
+    problem = _period_four(0.6)
+    chains = sc.simplex_chain_search(problem, sides=("reverse",), seconds=2.0, rng=np.random.default_rng(0))
+    (res,) = sb.strassen_lower_bound(problem, sides=("reverse",), chains=chains, max_cuts=30, seconds=900.0)
+    assert res.certified and res.lower == pytest.approx(2.0, abs=1e-6)
+
+
+def test_the_size_budget_stops_the_loop(scip):
+    """On the segment every cell has two corners: a cut past the budget ends the loop, and a seed past it is dropped."""
+    problem = _two_state(0.836, 0.788)
+    (res,) = sb.strassen_lower_bound(problem, sides=("reverse",), max_cuts=4, seconds=60.0, max_corners=6)
+    assert (res.stop, res.cuts) == ("size budget", 2) and res.lower > 0.0
+    assert [entry["corners"] for entry in res.log] == [2, 4, 6]
+    chains = sc.simplex_chain_search(problem, sides=("reverse",), seconds=2.0, rng=np.random.default_rng(0))
+    (res,) = sb.strassen_lower_bound(
+        problem, sides=("reverse",), chains=chains, max_cuts=4, seconds=60.0, max_corners=2
+    )
+    assert (res.stop, res.cuts, len(res.log)) == ("size budget", 0, 1)
 
 
 def test_a_master_at_its_time_limit_certifies_nothing(scip, monkeypatch):

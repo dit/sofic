@@ -26,8 +26,9 @@ states. :func:`strassen_lower_bound` computes it by cutting planes:
   minimizer's mass until the chords meet the entropy there (to ``1e-9`` in all). SCIP's spatial branch and bound on
   the logarithm itself proved optima above the relaxation's on some triangle sides;
 * *separation* returns a cut that the master's minimizer fails: on the segment (two reverse causal states) the most
-  violated hinge :math:`-(y_0 - t)_+`, which decides convex order there; on the triangle the most violated ridge
-  :math:`-(d \cdot y - t)_+` over 180 directions, then the Farkas dual of the martingale-coupling LP;
+  violated hinge :math:`-(y_0 - t)_+`, which decides convex order there; on larger simplices the most violated ridge
+  :math:`-(d \cdot y - t)_+` over fixed directions of the tangent space (180 in the plane on the triangle, and
+  :math:`180 (m - 2)` on the sphere with :math:`m` causal states), then the Farkas dual of the martingale-coupling LP;
 * the *certificate*: a minimizer that passes separation and the coupling LP is itself the law of a generator, so the
   bound is the one-sided value. ``certified`` also needs SCIP to have solved that master (to optimality or to its
   relative gap limit of ``1e-7``) and the minimizer's entropy to come within ``1e-6`` of the bound; a master stopped
@@ -41,9 +42,13 @@ Under the one-sided reduction (every minimal generator is reverse- or forward-su
 sides' bounds is a lower bound on the generative complexity :math:`C_g`. The reduction is open in general, so
 :func:`~sofic.generators.generative_search.generative_model` reports the bounds beside its ``lower`` and never in it.
 The relaxation, the separation, the cell merge, the chord refinement, the certificate and the heights cut are not from
-the literature. The cells are clipped as polygons, so sides with more than three causal states are skipped. The bound
-is numerical: SCIP and HiGHS work to their own tolerances. PySCIPOpt is an optional dependency
-(``pip install sofic[global]``).
+the literature. On sides with at most three causal states the cells are clipped as polygons. On larger sides a cell is
+the polytope cut out of the simplex by its halfspaces: the Chebyshev-center LP :cite:`Boyd2004` (Section 8.5.1) tests
+it for an interior and gives the interior point from which Qhull :cite:`Barber1996` intersects the halfspaces for its
+vertices. A part with no ball of radius ``1e-14`` inside, or fewer distinct vertices than causal states, is empty up
+to rounding and is dropped. The cells are refined one cut at a time, and a cut that would give the master more than
+``max_corners`` cell corners in all (its weight variables) is not added: the loop stops there. The bound is numerical:
+SCIP, HiGHS and Qhull work to their own tolerances. PySCIPOpt is an optional dependency (``pip install sofic[global]``).
 """
 
 from __future__ import annotations
@@ -57,6 +62,7 @@ from typing import Any
 import numpy as np
 from scipy.optimize import linprog
 from scipy.sparse import coo_matrix
+from scipy.spatial import HalfspaceIntersection, QhullError
 
 from sofic.generators.bidirectional_epsilon_machine import BidirectionalEpsilonMachine
 from sofic.generators.coupled_generators import _GeneratorProblem
@@ -64,8 +70,12 @@ from sofic.generators.simplex_chains import SimplexChainResult, _entropy, _Side,
 
 __all__ = ["StrassenBoundResult", "strassen_lower_bound"]
 
-# Sides with more causal states are skipped: the cells of the master are clipped as polygons.
-_MAX_STATES = 3
+# Sides with at most this many causal states have polygon cells, clipped edge by edge; larger sides have polytopes.
+_POLYGON_STATES = 3
+# A polytope part is dropped unless a ball of this radius fits inside it (in the tangent space of the simplex).
+_MIN_RADIUS = 1e-14
+# The default budget on the master's size: the number of cell corners, one weight variable each.
+_MAX_CORNERS = 50_000
 # A law fails separation when some cut's integral is below -_SEP_TOL.
 _SEP_TOL = 1e-8
 # Each master's attempts after an LP error: (shortcut, SCIP's feasibility tolerance, numerics emphasis).
@@ -94,8 +104,9 @@ class StrassenBoundResult:
     ``value`` came within ``1e-6`` of ``lower``; the side's
     one-sided value then lies in ``[lower, value]``. ``atoms`` and ``weights`` describe that minimizer (``None`` when
     no master returned a solution). ``cuts`` counts the cuts in the last master, ``stop`` says why the loop ended
-    (``"passes separation"``, ``"cut cap"``, ``"time"``, ``"repeated cut"``, ``"SCIP error"`` or ``"no solution"``),
-    ``status`` is SCIP's status on the last master, and ``log`` has one entry per master.
+    (``"passes separation"``, ``"cut cap"``, ``"time"``, ``"repeated cut"``, ``"size budget"``, ``"SCIP error"`` or
+    ``"no solution"``), ``status`` is SCIP's status on the last master, and ``log`` has one entry per master, with its
+    cells and their corners.
     """
 
     side: str
@@ -245,12 +256,22 @@ def _projected_test(a: np.ndarray, wa: np.ndarray, b: np.ndarray, wb: np.ndarray
     return float(D[j]), float(ts[j])
 
 
+def _tangent(m: int) -> np.ndarray:
+    """An orthonormal basis of the simplex's tangent space ``1 . y = 0``, as columns."""
+    return np.linalg.svd(np.eye(m) - 1.0 / m)[0][:, : m - 1]
+
+
 def _directions(m: int) -> list[np.ndarray]:
+    """Ridge directions in the tangent space: 180 equally spaced in the plane on the triangle, and above it
+    ``180 (m - 2)`` fixed points of the sphere (a seeded Gaussian sample, normalized)."""
     if m <= 2:
         return [np.eye(m)[0]]
-    basis = np.linalg.svd(np.eye(m) - 1.0 / m)[0][:, : m - 1]
-    angles = np.linspace(0.0, 2 * np.pi, _DIRECTIONS, endpoint=False)
-    return [basis @ np.array([math.cos(t), math.sin(t)]) for t in angles]
+    basis = _tangent(m)
+    if m == 3:
+        angles = np.linspace(0.0, 2 * np.pi, _DIRECTIONS, endpoint=False)
+        return [basis @ np.array([math.cos(t), math.sin(t)]) for t in angles]
+    G = np.random.default_rng(m).standard_normal((_DIRECTIONS * (m - 2), m - 1))
+    return list((G / np.linalg.norm(G, axis=1, keepdims=True)) @ basis.T)
 
 
 def _separate(P: np.ndarray, S: np.ndarray, w: np.ndarray, tol: float = _SEP_TOL) -> _Cut | None:
@@ -349,11 +370,90 @@ def _refine(
     return out
 
 
-def _cells(m: int, cuts: Sequence[_Cut]) -> list[tuple[np.ndarray, dict[int, int]]]:
-    cells: list[tuple[np.ndarray, dict[int, int]]] = [(np.eye(m), {})]
+def _polytope(H: np.ndarray) -> tuple[np.ndarray, np.ndarray] | None:
+    """The cell ``{y in the simplex : H y <= 0}`` as its vertices and the rows of ``H`` that bound it, or ``None`` when
+    no ball of radius ``_MIN_RADIUS`` fits inside or it has fewer distinct vertices than the simplex. In the tangent
+    space the Chebyshev-center LP finds the largest ball, and Qhull intersects the halfspaces from its center."""
+    m = H.shape[1]
+    basis, center = _tangent(m), np.full(m, 1.0 / m)
+    normals, offsets = H @ basis, H @ center
+    norms = np.linalg.norm(normals, axis=1)
+    flat = norms <= 1e-14
+    if (offsets[flat] > 0.0).any():
+        return None
+    H, normals, offsets, norms = H[~flat], normals[~flat], offsets[~flat], norms[~flat]
+    res = linprog(
+        np.concatenate([np.zeros(m - 1), [-1.0]]),
+        A_ub=np.column_stack([normals, norms]),
+        b_ub=-offsets,
+        bounds=[(None, None)] * (m - 1) + [(0.0, None)],
+        method="highs",
+    )
+    if res.status != 0 or res.x[-1] <= _MIN_RADIUS:
+        return None
+    try:
+        hull = HalfspaceIntersection(np.column_stack([normals, offsets]), res.x[:-1])
+    except QhullError:
+        return None
+    V = np.clip(center + hull.intersections @ basis.T, 0.0, None)
+    V /= V.sum(axis=1, keepdims=True)
+    unique: list[np.ndarray] = []
+    for v in V:
+        if not any(np.abs(v - u).max() < 1e-12 for u in unique):
+            unique.append(v)
+    if len(unique) < m:
+        return None
+    # not hull.dual_vertices: SciPy builds it from the dual facets, which are ragged at a vertex on more than m - 1 facets
+    return np.array(unique), H[np.unique(np.concatenate(hull.dual_facets))]
+
+
+def _refine_polytopes(
+    cells: list[tuple[np.ndarray, dict[int, int], np.ndarray]], cut: _Cut, j: int
+) -> list[tuple[np.ndarray, dict[int, int], np.ndarray]]:
+    """:func:`_refine` for polytope cells ``(vertices, {cut index: piece}, halfspaces)``. A piece that some other piece
+    undercuts at every corner is least nowhere on the cell; each other piece's part comes from :func:`_polytope`."""
+    out = []
+    for V, active, H in cells:
+        values = V @ cut.A.T + cut.b[None, :]
+        common = np.flatnonzero((values <= values.min(axis=1, keepdims=True) + 1e-13).all(axis=0))
+        if len(common):
+            out.append((V, {**active, j: int(common[0])}, H))
+            continue
+        for k in range(len(cut.b)):
+            if (values < values[:, [k]]).all(axis=0).any():
+                continue
+            G = (cut.A[k] - np.delete(cut.A, k, axis=0)) + (cut.b[k] - np.delete(cut.b, k))[:, None]
+            part = _polytope(np.vstack([H, G]))
+            if part is not None:
+                out.append((part[0], {**active, j: k}, part[1]))
+    return out
+
+
+_CellState = list[tuple[np.ndarray, dict[int, int], np.ndarray | None]]
+
+
+def _initial_cells(m: int) -> _CellState:
+    return [(np.eye(m), {}, -np.eye(m))]
+
+
+def _refine_cells(cells: _CellState, cut: _Cut, j: int, polytopes: bool) -> _CellState:
+    if polytopes:
+        return _refine_polytopes(cells, cut, j)  # type: ignore[arg-type]
+    return [(V, active, None) for V, active in _refine([(V, active) for V, active, _ in cells], cut, j)]
+
+
+def _corners(cells: _CellState) -> int:
+    return sum(len(V) for V, _, _ in cells)
+
+
+def _cells(m: int, cuts: Sequence[_Cut], *, polytopes: bool | None = None) -> list[tuple[np.ndarray, dict[int, int]]]:
+    """The cells of the cuts' common refinement, as ``(vertices, {cut index: piece})``: polygons on at most
+    ``_POLYGON_STATES`` causal states and polytopes above, unless ``polytopes`` says otherwise."""
+    use = m > _POLYGON_STATES if polytopes is None else polytopes
+    cells = _initial_cells(m)
     for j, cut in enumerate(cuts):
-        cells = _refine(cells, cut, j)
-    return cells
+        cells = _refine_cells(cells, cut, j, use)
+    return [(V, active) for V, active, _ in cells]
 
 
 def _entropy_term(w: float) -> float:
@@ -429,8 +529,10 @@ def _master(
     cuts: Sequence[_Cut],
     *,
     time_limit: float,
+    cells: list[tuple[np.ndarray, dict[int, int]]] | None = None,
 ) -> dict[str, Any]:
-    """The least entropy over laws with one atom per cell, mean ``p`` and every cut passed, by SCIP.
+    """The least entropy over laws with one atom per cell, mean ``p`` and every cut passed, by SCIP. ``cells`` are the
+    cuts' cells when the caller has them (:func:`_cells` otherwise).
 
     Each round solves the SOS2 program on the chords and adds each cell's mass in the minimizer to its grid, until the
     chords meet the entropy at the minimizer to ``_CHORD_TOL``; every round's dual bound is a lower bound. With the
@@ -442,7 +544,7 @@ def _master(
     tolerance relaxed to 1e-8 and to 1e-7. When they run out, the master keeps its last solved round, if any.
     """
     scip = _pyscipopt()
-    cells = _cells(len(p), cuts)
+    cells = _cells(len(p), cuts) if cells is None else cells
     grids = [list(_GRID) for _ in cells]
     start = time.monotonic()
     out: dict[str, Any] = {"status": "unsolved", "dual": -math.inf, "cells": len(cells), "seconds": 0.0}
@@ -504,10 +606,22 @@ def _side_chain(chain: SimplexChainResult) -> tuple[np.ndarray, np.ndarray, np.n
 
 
 def _bound_side(
-    side: _Side, p: np.ndarray, seed: _Cut | None, *, max_cuts: int, deadline: float
+    side: _Side,
+    p: np.ndarray,
+    seed: _Cut | None,
+    *,
+    max_cuts: int,
+    deadline: float,
+    max_corners: int = _MAX_CORNERS,
 ) -> StrassenBoundResult:
     start = time.monotonic()
-    cuts = [] if seed is None else [seed]
+    polytopes = side.n > _POLYGON_STATES
+    state = _initial_cells(side.n)
+    cuts: list[_Cut] = []
+    if seed is not None:
+        seeded = _refine_cells(state, seed, 0, polytopes)
+        if _corners(seeded) <= max_corners:
+            cuts, state = [seed], seeded
     lower, value, certified = -math.inf, None, False
     stop, status = "cut cap", "unsolved"
     S = w = None
@@ -518,9 +632,15 @@ def _bound_side(
         if left <= 0:
             stop = "time"
             break
-        res = _master(side.P, p, cuts, time_limit=left)
+        res = _master(side.P, p, cuts, time_limit=left, cells=[(V, active) for V, active, _ in state])
         status = res["status"]
-        entry = {"cuts": len(cuts), "cells": res["cells"], "status": status, "seconds": res["seconds"]}
+        entry = {
+            "cuts": len(cuts),
+            "cells": res["cells"],
+            "corners": _corners(state),
+            "status": status,
+            "seconds": res["seconds"],
+        }
         if status.startswith("error"):
             log.append(entry)
             stop = "SCIP error"
@@ -545,7 +665,12 @@ def _bound_side(
             break
         if added == max_cuts:
             break
+        refined = _refine_cells(state, cut, len(cuts), polytopes)
+        if _corners(refined) > max_corners:
+            stop = "size budget"
+            break
         cuts.append(cut)
+        state = refined
         added += 1
     return StrassenBoundResult(
         side=side.name,
@@ -570,21 +695,24 @@ def strassen_lower_bound(
     max_cuts: int = 30,
     seconds: float = 30.0,
     deadline: float | None = None,
+    max_corners: int = _MAX_CORNERS,
 ) -> list[StrassenBoundResult]:
     """Lower bounds on the state entropy of one-sided generators with any number of states, one per side in
-    ``sides`` with at most three causal states; see the module docstring.
+    ``sides``; see the module docstring.
 
     Each side gets ``seconds``, or an equal share of the time left before ``deadline`` (a :func:`time.monotonic` value)
     if that is less, and every SCIP master gets the time its side has left. The loop adds at most ``max_cuts`` cuts to
     the side's seed, the canonical-heights cut of the chain in ``chains`` for that side (any
-    :class:`~sofic.generators.simplex_chains.SimplexChainResult`; without one the loop starts from no cut). On a SCIP
-    error the loop stops and keeps the best bound so far. Requires PySCIPOpt (``pip install sofic[global]``).
+    :class:`~sofic.generators.simplex_chains.SimplexChainResult`; without one the loop starts from no cut). A cut that
+    would give the master more than ``max_corners`` cell corners in all is not added: a seed is dropped, and any later
+    cut stops the loop (``stop="size budget"``). On a SCIP error the loop stops and keeps the best bound so far.
+    Requires PySCIPOpt (``pip install sofic[global]``).
     """
     _pyscipopt()
     problem = bidir if isinstance(bidir, _GeneratorProblem) else _GeneratorProblem(bidir)
     by_name = _sides(problem, math.inf)
     lifted = problem.lifted
-    todo = [name for name in sides if by_name[name].n <= _MAX_STATES]
+    todo = list(sides)
     out = []
     for i, name in enumerate(todo):
         side = by_name[name]
@@ -598,5 +726,5 @@ def strassen_lower_bound(
                 seed = _heights_cut(side.P, *_side_chain(chain))
             except np.linalg.LinAlgError:
                 seed = None
-        out.append(_bound_side(side, p, seed, max_cuts=max_cuts, deadline=now + budget))
+        out.append(_bound_side(side, p, seed, max_cuts=max_cuts, deadline=now + budget, max_corners=max_corners))
     return out
