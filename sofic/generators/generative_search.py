@@ -51,8 +51,8 @@ bracket :math:`[\text{lower}, \text{upper}]` on the generative complexity
    Otherwise it does not: no bound on the number of states of a minimal generator is known when :math:`p.\chi`
    is positive. SCIP's solution, polished by the belief-free search, is offered as a candidate.
 7. *Strassen bound* (opt-in, ``strassen_bound``; runs right after the simplex-chain search, with a quarter of the
-   remaining budget, or 30 s per side without one). On each side with at most three causal states, SCIP's lower
-   bound on the state entropy of the generators sufficient on that side, with any number of states
+   remaining budget, or 30 s per side without one). On each side, SCIP's lower bound on the state entropy of the
+   generators sufficient on that side, with any number of states
    (:func:`~sofic.generators.strassen_bound.strassen_lower_bound`, seeded with the side's chain), is reported as
    ``strassen_lower``, and ``strassen_certified`` when it meets that side's least value. It is not part of ``lower``:
    it bounds :math:`C_g` only if some minimal generator is one-sided.
@@ -236,9 +236,8 @@ class GenerativeModelResult:
     ``strassen_lower`` (set by the opt-in ``strassen_bound`` stage) maps each side (``"reverse"``, ``"forward"``) to a
     lower bound on the state entropy of the generators that are sufficient on that side, with any number of states
     (:func:`~sofic.generators.strassen_bound.strassen_lower_bound`), and ``strassen_certified`` says whether the side's
-    bound is that side's least value (to 1e-6). Sides with more than three causal states are left out. The bounds are
-    numerical, and not part of ``lower`` or ``certified``: they bound :math:`C_g` only if some minimal generator is
-    one-sided, which is open.
+    bound is that side's least value (to 1e-6). The bounds are numerical, and not part of ``lower`` or ``certified``:
+    they bound :math:`C_g` only if some minimal generator is one-sided, which is open.
     """
 
     model: CoupledGenerativeModel

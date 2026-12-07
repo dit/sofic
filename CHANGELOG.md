@@ -49,6 +49,24 @@ brute-force reference or a closed-form value and has a regression test.
   both sides, and rose above no upper end. On 30 two-state processes, 600 s per side certified 5 and came within
   `1e-6` of 7.
 
+### Strassen bound past three causal states
+
+- `strassen_lower_bound` no longer skips sides with more than three causal states. There a cell of the master is the
+  polytope its halfspaces cut out of the simplex: the Chebyshev-center LP (Boyd & Vandenberghe 2004, Section 8.5.1)
+  tests it for an interior, and Qhull's halfspace intersection (Barber, Dobkin & Huhdanpaa 1996, through
+  `scipy.spatial.HalfspaceIntersection`) gives its vertices from that point. A part with no ball of radius `1e-14`
+  inside, or with fewer distinct vertices than causal states, is dropped as empty. Sides with at most three causal
+  states keep the polygon cells. Separation draws `180 (m - 2)` fixed ridge directions on the sphere of the tangent
+  space with `m > 3` causal states, and keeps the 180 planar ones on the triangle.
+- The cells are refined one cut at a time instead of from scratch for every master, and the new `max_corners`
+  (default 50,000) caps the master's weight variables, one per cell corner: a cut that would pass it is not added and
+  the loop stops with `stop="size budget"`, and a seed past it is dropped. Log entries gain `corners`. The pipeline's
+  Strassen stage, which calls `strassen_lower_bound`, now bounds every side under the default budget.
+- Tests: on random cuts the polytope cells equal the polygon cells on the triangle (to `1e-12`), and on 4 and 5
+  causal states they partition the simplex (volumes sum to its volume, a random point lies in one cell) with every
+  cut affine on each; the bound certifies the reverse side of the period-4 process at `log2 4` (four causal states),
+  and, slow, the same with the last phase emitting 1 with probability 0.6.
+
 ### Global bounds: bound tightening off, chords as the second opinion
 
 - `generator_global_bound` and `separating_global_bound` take `entropy="log"` (the default, SCIP's entropy

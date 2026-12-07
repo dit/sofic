@@ -567,7 +567,7 @@ its number of states, and of every forward-sufficient one on the mirror side. Su
 inequality on the split of each updated belief gives :math:`\int (\mathcal{B} U - U) \, d\mu \ge 0` with
 :math:`\mathcal{B} U(y) = \sum_x m_x(y) \, U(f_x(y))`. A *cut* is a concave piecewise-linear :math:`U`, and the least
 entropy over laws with mean :math:`p(S^-)` that pass a set of cuts is a lower bound. The function computes it by
-cutting planes, on each side with at most three causal states, where the cells below are polygons:
+cutting planes:
 
 * the *master problem* puts one atom in each cell of the cuts' common refinement, on which every cut is affine.
   Merging the atoms of a cell keeps every cut (:math:`\mathcal{B} U` is superadditive) and lowers the entropy, so
@@ -576,8 +576,9 @@ cutting planes, on each side with at most three causal states, where the cells b
   solved by SCIP :cite:`Achterberg2009` through PySCIPOpt :cite:`Maher2016`. Its dual bound is a lower bound, and the
   grids gain the minimizer's masses until the chords meet the entropy there (to :math:`10^{-9}` in all);
 * *separation* returns a cut that the minimizer fails: on the segment (two causal states) the most violated hinge
-  :math:`-(y_0 - t)_+`, which decides convex order there, and on the triangle the most violated of 180 ridges
-  :math:`-(d \cdot y - t)_+`, then the Farkas dual of the martingale-coupling LP;
+  :math:`-(y_0 - t)_+`, which decides convex order there, and on larger simplices the most violated ridge
+  :math:`-(d \cdot y - t)_+` over fixed directions of the tangent space (180 in the plane on the triangle, and
+  :math:`180 (m - 2)` on the sphere with :math:`m` causal states), then the Farkas dual of the martingale-coupling LP;
 * the loop starts from the canonical-heights cut of the side's chain, which is tight at the law of a minimal chain,
   and stops when the minimizer passes separation, after ``max_cuts`` cuts, or at the side's time limit.
 
@@ -586,6 +587,17 @@ side's one-sided value. ``certified`` also needs SCIP to have solved that master
 gap of :math:`10^{-7}`) and the minimizer's entropy to come within :math:`10^{-6}` of the bound; a master stopped at
 its time limit gives a valid bound and no certificate. The relaxation, the separation, the cell merge, the chord
 refinement, the certificate and the heights cut are not from the literature.
+
+With at most three causal states the cells are polygons, clipped edge by edge. With more, a cell is the polytope that
+its halfspaces cut out of the simplex: in the simplex's tangent space the Chebyshev-center LP :cite:`Boyd2004` (Section
+8.5.1) tests it for an interior and gives the point from which Qhull :cite:`Barber1996` intersects the halfspaces for
+its vertices, and a part without a ball of radius :math:`10^{-14}` inside, or with fewer distinct vertices than causal
+states, is empty up to rounding. On the triangle these polytopes are the polygons, to :math:`10^{-12}` in the tests.
+The master has one weight per cell corner, and the number of corners grows quickly with the cuts and the number of
+causal states, so ``max_corners`` (50,000 by default) caps it: a cut that would pass it is not added and the loop stops
+with ``stop="size budget"``; a seed past it is dropped. On the period-4 process, whose four causal states make the
+reverse side a tetrahedron, the bound certifies the side's value :math:`\log_2 4` after 4 cuts, and with the last
+phase emitting 1 with probability 0.6 after 6.
 
 The masters are numerically delicate. SCIP's spatial branch and bound on the logarithm itself
 :cite:`Vigerske2018` returned bounds above the entropy of a known generator on 13 of 406 three-state sides of binary
@@ -602,7 +614,8 @@ With 30 cuts and 120 s per side, no bound on those 406 sides rose above the entr
 largest difference is :math:`-6 \cdot 10^{-9}`); 2 sides were certified, 10 came within :math:`10^{-6}`, and the
 median bound is 0.88 of the value. Of 133 open brackets on :math:`C_g` of small ε-machines, 66 have at most three
 causal states on both sides; there the bound raised the lower end of 3 and closed one, certified on both sides. On
-30 two-state processes, 600 s per side certified 5.
+30 two-state processes, 600 s per side certified 5. These runs predate the polytope cells, which leave the cells and
+bounds of sides with at most three causal states unchanged.
 
 The pipeline runs it with ``strassen_bound=True``, right after the simplex-chain search and seeded with its chains,
 with a quarter of the remaining budget (30 s per side without one) and at most 30 cuts per side. The bounds go to
