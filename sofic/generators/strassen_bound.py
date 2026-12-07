@@ -403,7 +403,8 @@ def _polytope(H: np.ndarray) -> tuple[np.ndarray, np.ndarray] | None:
             unique.append(v)
     if len(unique) < m:
         return None
-    return np.array(unique), H[np.unique(hull.dual_vertices)]
+    # not hull.dual_vertices: SciPy builds it from the dual facets, which are ragged at a vertex on more than m - 1 facets
+    return np.array(unique), H[np.unique(np.concatenate(hull.dual_facets))]
 
 
 def _refine_polytopes(

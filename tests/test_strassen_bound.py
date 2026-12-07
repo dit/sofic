@@ -288,6 +288,19 @@ def test_a_crease_near_a_vertex_keeps_the_sliver_at_the_vertex(gap):
     assert any(active[0] == 1 and np.abs(V - vertex).sum(axis=1).min() == 0.0 for V, active in cells)
 
 
+def test_a_cell_with_a_vertex_on_more_facets_than_the_dimension():
+    """Cutting the corner ``e_0`` off the face opposite ``e_3`` leaves a square pyramid, whose apex ``e_3`` lies on
+    four of its five facets."""
+    H = np.vstack([-np.eye(4), [[1.0, -1.0, -1.0, 0.0]]])
+    part = sb._polytope(H)
+    assert part is not None
+    V, rows = part
+    pyramid = np.array([[0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1], [0.5, 0.5, 0, 0], [0.5, 0, 0.5, 0]])
+    D = np.abs(V[:, None, :] - pyramid[None, :, :]).max(axis=2)
+    assert len(V) == 5 and D.min(axis=0).max() < 1e-12
+    assert np.array_equal(rows, H)
+
+
 @_SETTINGS
 @given(_pq, _pq, st.integers(0, 2**31 - 1), st.floats(0.01, 0.99))
 def test_a_hinge_is_the_same_constraint_from_either_end(p, q, seed, t):
