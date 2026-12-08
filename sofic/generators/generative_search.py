@@ -51,7 +51,7 @@ bracket :math:`[\text{lower}, \text{upper}]` on the generative complexity
    Otherwise it does not: no bound on the number of states of a minimal generator is known when :math:`p.\chi`
    is positive. SCIP's solution, polished by the belief-free search, is offered as a candidate.
 7. *Strassen bound* (opt-in, ``strassen_bound``; runs right after the simplex-chain search, with a quarter of the
-   remaining budget, or 30 s per side without one). On each side, SCIP's lower bound on the state entropy of the
+   remaining budget, or 30 s per side without one). On each side, a lower bound on the state entropy of the
    generators sufficient on that side, with any number of states
    (:func:`~sofic.generators.strassen_bound.strassen_lower_bound`, seeded with the side's chain), is reported as
    ``strassen_lower``, and ``strassen_certified`` when it meets that side's least value. It is not part of ``lower``:
@@ -1116,29 +1116,25 @@ def _bracket_search(
         from sofic.generators.strassen_bound import strassen_lower_bound
 
         stage_deadline = share(0.25)
-        try:
-            bounds = strassen_lower_bound(
-                problem,
-                chains=chains,
-                max_cuts=_STRASSEN_CUTS,
-                seconds=_STRASSEN_SECONDS if stage_deadline is None else math.inf,
-                deadline=stage_deadline,
-            )
-        except ImportError as exc:
-            log.append({"stage": "Strassen bound", "skipped": str(exc)})
-        else:
-            strassen_lower = {b.side: b.lower for b in bounds}
-            strassen_certified = {b.side: b.certified for b in bounds}
-            log.append(
-                {
-                    "stage": "Strassen bound",
-                    "lower": strassen_lower,
-                    "certified": strassen_certified,
-                    "cuts": {b.side: b.cuts for b in bounds},
-                    "stop": {b.side: b.stop for b in bounds},
-                    "skipped sides": [side for side in ("reverse", "forward") if side not in strassen_lower],
-                }
-            )
+        bounds = strassen_lower_bound(
+            problem,
+            chains=chains,
+            max_cuts=_STRASSEN_CUTS,
+            seconds=_STRASSEN_SECONDS if stage_deadline is None else math.inf,
+            deadline=stage_deadline,
+        )
+        strassen_lower = {b.side: b.lower for b in bounds}
+        strassen_certified = {b.side: b.certified for b in bounds}
+        log.append(
+            {
+                "stage": "Strassen bound",
+                "lower": strassen_lower,
+                "certified": strassen_certified,
+                "cuts": {b.side: b.cuts for b in bounds},
+                "stop": {b.side: b.stop for b in bounds},
+                "skipped sides": [side for side in ("reverse", "forward") if side not in strassen_lower],
+            }
+        )
 
     kappa_plus = kappa[0] if kappa is not None else math.inf
     if (
@@ -1639,7 +1635,7 @@ def generative_model_from_bidirectional(
     ``global_bound`` (needs PySCIPOpt, ``pip install sofic[global]``) adds the restricted global bound for
     generators with at most ``global_bound_states`` states, reported as ``restricted_lower``; see
     :class:`GenerativeModelResult`. The default, :math:`\\min(|S^+|, |S^-|) + 1`, is a convention, not a bound:
-    minimal generators can need more states. ``strassen_bound`` (also PySCIPOpt) adds the Strassen bound on
+    minimal generators can need more states. ``strassen_bound`` adds the Strassen bound on
     one-sided generators of every size, reported per side as ``strassen_lower`` and ``strassen_certified``. The lower
     bounds are computed on ``bidir``, so on a truncation they bound the truncation, not the process;
     :func:`generative_model` handles that case.

@@ -9,6 +9,7 @@ import pytest
 from scipy.optimize import OptimizeResult
 
 from sofic.examples.epsilon_machines import golden_mean_bidirectional
+from sofic.exceptions import StochasticValidationError
 from sofic.generators import coupled_generators as cg
 from sofic.generators import functional_generators as fg
 from sofic.generators.functional_generators import (
@@ -46,6 +47,48 @@ def test_product_rectangles_include_whole_product_support() -> None:
     pairs = [(a, b) for a in "01" for b in "xyz"]
     p = np.outer([0.3, 0.7], [0.2, 0.3, 0.5]).ravel()
     assert frozenset(range(6)) in product_rectangles(pairs, p)
+
+
+def test_product_rectangles_stop_past_their_limit() -> None:
+    eps = 9 / 20
+    pairs = [(a, b) for a in "01" for b in "01"]
+    p = np.array([1 - eps, eps, eps, 1 - eps]) / 2
+    assert len(product_rectangles(pairs, p, limit=8)) == 8
+    with pytest.raises(StochasticValidationError, match="more than 7 product rectangles"):
+        product_rectangles(pairs, p, limit=7)
+
+
+def _fake_clock(monkeypatch) -> dict[str, int]:
+    """``time.monotonic`` reads 1, 2, 3, ... in turn."""
+    clock = {"reads": 0}
+
+    def tick() -> float:
+        clock["reads"] += 1
+        return float(clock["reads"])
+
+    monkeypatch.setattr(fg.time, "monotonic", tick)
+    return clock
+
+
+def test_product_rectangles_check_their_deadline_at_every_rectangle(monkeypatch) -> None:
+    """The 2 x 3 product support has 21 product rectangles; a clock that passes the deadline at its fifth reading
+    stops the enumeration there."""
+    pairs = [(a, b) for a in "01" for b in "xyz"]
+    p = np.outer([0.3, 0.7], [0.2, 0.3, 0.5]).ravel()
+    assert len(product_rectangles(pairs, p)) == 21
+    clock = _fake_clock(monkeypatch)
+    with pytest.raises(StochasticValidationError, match="deadline"):
+        product_rectangles(pairs, p, deadline=5.0)
+    assert clock["reads"] == 5
+
+
+def test_functional_cover_search_stops_in_the_enumeration_at_its_deadline(monkeypatch) -> None:
+    problem = cg._GeneratorProblem(_rll())
+    clock = _fake_clock(monkeypatch)
+    search = functional_cover_search(problem, deadline=3.0)
+    assert clock["reads"] == 3
+    assert (search.stopped, search.exact, search.lower) == ("deadline", False, 0.0)
+    np.testing.assert_array_equal(search.labels, np.arange(len(problem.lifted.pairs)))
 
 
 @pytest.mark.parametrize("bidir", [golden_mean_bidirectional(0.5), _rll()], ids=["golden", "rll"])
