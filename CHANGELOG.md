@@ -20,22 +20,22 @@ brute-force reference or a closed-form value and has a regression test.
 ### Strassen bound on one-sided generators
 
 - New `sofic.generators.strassen_bound`: `strassen_lower_bound(bidir)` bounds from below the state entropy of every
-  generator that is sufficient on one side, with any number of states (optional dependency,
-  `pip install sofic[global]`). A reverse-sufficient generator is a law on the simplex of beliefs on the reverse
-  causal states that dominates its image under the belief updates in convex order (Strassen 1965), so it passes every
-  concave piecewise-linear cut; the bound is the least entropy over laws with the right mean that pass the cuts, found
-  by cutting planes from the canonical-heights cut of the side's chain. Each master puts one atom in each cell of the
-  cuts' common refinement and replaces `-w log2 w` by its chords, refined at the minimizer: a mixed-integer linear
-  program with an SOS2 constraint per cell (Beale & Tomlin 1970), solved by SCIP. Separation is the most violated
+  generator that is sufficient on one side, with any number of states. A reverse-sufficient generator is a law on the
+  simplex of beliefs on the reverse causal states that dominates its image under the belief updates in convex order
+  (Strassen 1965), so it passes every concave piecewise-linear cut; the bound is the least entropy over laws with the
+  right mean that pass the cuts, found by cutting planes from the canonical-heights cut of the side's chain. Each
+  master puts one atom in each cell of the cuts' common refinement and replaces `-w log2 w` by its chords, refined at
+  the minimizer: a mixed-integer linear program with an SOS2 constraint per cell (Beale & Tomlin 1970), solved by SCIP
+  (now `master="sos2"`; the default master is in "Strassen masters on HiGHS" below). Separation is the most violated
   hinge on the segment, and on the triangle the most violated ridge, then the coupling LP's Farkas cut. Sides with
-  more than three causal states are skipped. `StrassenBoundResult.certified` says that SCIP solved the last master,
+  more than three causal states are skipped. `StrassenBoundResult.certified` says that the last master was solved,
   that its minimizer passed separation and the martingale-coupling LP (so it is the law of a generator), and that its
   entropy is within `1e-6` of `lower`; the side's one-sided value is then in `[lower, value]`.
 - `generative_model(..., strassen_bound=True)` runs it right after the simplex-chain search, seeded with its chains,
   with a quarter of the remaining budget (30 s per side without one) and at most 30 cuts per side, and reports
   `strassen_lower` and `strassen_certified` per side, also in the reliability summary. Neither enters `lower` or
   `certified`: the bounds hold for `C_g` only if some minimal generator is one-sided, which is open. The stage is
-  skipped on truncated and exploding builds, for the Wyner objective, and without PySCIPOpt.
+  skipped on truncated and exploding builds and for the Wyner objective.
 - The masters avoid SCIP's spatial branch and bound on `-w log w`, which returned bounds above the entropy of a known
   generator on 13 of 406 three-state sides of binary 3-state processes (by 0.09 to 1.86 bits on 6, certifying one of
   those, and by `1.8e-6` to `2.6e-5` on 7) and called the master infeasible on 3 more. A failed round, with an LP error or an "infeasible" verdict, is solved again without the linear shortcut,
@@ -66,6 +66,44 @@ brute-force reference or a closed-form value and has a regression test.
   causal states they partition the simplex (volumes sum to its volume, a random point lies in one cell) with every
   cut affine on each; the bound certifies the reverse side of the period-4 process at `log2 4` (four causal states),
   and, slow, the same with the last phase emitting 1 with probability 0.6.
+
+### Strassen masters on HiGHS
+
+- `strassen_lower_bound` takes `master="concave"`, the new default, or `master="sos2"`. The concave master minimizes
+  the same relaxation, a sum of concave terms `-W log2 W` of the cell masses over the polytope of corner weights, by
+  the branch and bound of Falk & Soland (1969) for separable concave programs, each node an LP solved by HiGHS. On a
+  box of mass intervals each term is replaced by its chord, its convex envelope there, so the LP's minimum bounds the
+  box from below and the entropy of its minimizer from above. The node with the least bound is split on the term whose
+  chord lies furthest below it at the minimizer. The intervals start at each mass's least and largest feasible value,
+  two LPs per mass, and each node narrows them by its LP's reduced costs (bound reduction, Ryoo & Sahinidis 1996). The
+  search stops at a relative gap of `1e-10`. An LP that HiGHS's dual simplex fails is solved again by its
+  interior-point method, and a node whose LP still fails keeps its parent's bound. `master="sos2"` is the SOS2 program
+  solved by SCIP, as before, and is now the only part of the Strassen bound that needs PySCIPOpt: the pipeline's
+  Strassen stage runs without it. A failed master stops the loop with `stop="master error"` (was `"SCIP error"`).
+- `product_rectangles` takes `limit` (default 200,000) and `deadline`, a `time.monotonic()` value that it checks at
+  every rectangle, and `functional_cover_search` passes its deadline and its limit of 20,000 rectangles, so the
+  enumeration stops there instead of finishing before the check.
+- Tests: every master of an SOS2 run, solved again by the concave master, gives the same bound to `1e-9`; as
+  hypothesis properties, no concave master's bound passes the entropy of a generator's law, and the bound does not
+  fall when cuts are added; failed LPs keep the bound a lower bound; an infeasible concave master is an error; the
+  stage runs without PySCIPOpt; and, with a fake clock, the rectangle enumeration stops at its limit and at its
+  deadline, also inside `functional_cover_search`.
+- Validation against the SOS2 master. On the 406 three-state sides above, 60 s and at most 5 cuts each, the concave
+  master took 257 s in all against 10,899 s (2.2 s against 60 s for the slowest master) and stopped at no master's
+  time limit, against 125; no bound rose above the census generator's entropy (the largest difference is `-5.6e-8`).
+  248 sides end at the same bound and cells to `1e-9`. On 117 the SOS2 run stopped at a master's time limit and the
+  concave bound is higher, by `3.7e-6` to 0.60. On the other 41 the two runs take different cuts from different
+  minimizers of a master; given the same cuts, the two masters agree to SCIP's relative gap of `1e-7` (to `1.1e-8`
+  where SCIP reports optimal), except at 3 masters SCIP did not solve in 120 s, where the concave bound is higher.
+  Solved again by the concave master, the 371 last masters of the SOS2 runs took 1,087 s against 53,474 s; on the 23
+  SCIP had solved the bounds agree to `4.1e-11`, and on the others the concave bound rose by up to 1.0, never above
+  the entropy of SCIP's minimizer. On 10 random binary processes with four causal states on each side, 300 s per
+  side, it certified 6 of the 20 sides against none and raised every bound, by 0.06 to 0.72. Their cells have up to
+  1,618 corners, and on the 14 sides it did not certify the slowest master takes 80 to 186 s, against 160 to 290 s.
+  At 5 to 7 causal states (the noisy period-`m` process and one random process for each `m`, the reverse side, 900 s)
+  it takes 8 to 12 cuts against 5 to 7, raises every bound, by 0.25 to 1.34, and certifies the noisy period-5 process
+  at `log2 5` in 199 s. There the cells have up to 7,575 corners, and on the five sides it did not certify the slowest
+  master still takes 449 to 854 s, against 451 to 898 s.
 
 ### Global bounds: bound tightening off, chords as the second opinion
 
