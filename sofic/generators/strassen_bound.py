@@ -19,20 +19,26 @@ states. :func:`strassen_lower_bound` computes it by cutting planes:
 
 * the *master problem* puts one atom in each cell of the cuts' common refinement, on which every cut is affine.
   Merging the atoms of a cell keeps every cut (:math:`U` is affine there and :math:`\mathcal{B} U` superadditive) and
-  lowers the entropy, so these laws reach the relaxation's minimum. Each atom's term :math:`-w_C \log_2 w_C` is
-  replaced by its chords on a grid of masses, which lie below it because it is concave, so the master is a
-  mixed-integer linear program with an SOS2 constraint per cell :cite:`Beale1970`; SCIP :cite:`Achterberg2009`,
-  through PySCIPOpt :cite:`Maher2016`, solves it, and its dual bound is a lower bound. Each cell's grid gains the
-  minimizer's mass until the chords meet the entropy there (to ``1e-9`` in all). SCIP's spatial branch and bound on
-  the logarithm itself proved optima above the relaxation's on some triangle sides;
+  lowers the entropy, so these laws reach the relaxation's minimum. Its constraints are linear in the cells' corner
+  weights, and its objective is a sum of concave terms :math:`-w_C \log_2 w_C` of the cell masses. The default master
+  (``master="concave"``) minimizes it by the branch and bound of :cite:`Falk1969` for separable concave programs: on
+  a box of mass intervals each term is replaced by its chord, which lies below it, and HiGHS :cite:`Huangfu2018`
+  solves the resulting LP for a lower bound on the box; the box is split on the term whose chord lies furthest below
+  it at the LP's minimizer, the intervals are narrowed by bound reduction :cite:`Ryoo1996`, and the search stops at a
+  relative gap of ``1e-10``. With ``master="sos2"`` each term is replaced instead by its chords on a grid of masses, so
+  the master is a mixed-integer linear program with an SOS2 constraint per cell :cite:`Beale1970`, which SCIP
+  :cite:`Achterberg2009` solves through PySCIPOpt :cite:`Maher2016` to a relative gap of ``1e-7``; each cell's grid
+  gains the minimizer's mass until the chords meet the entropy there (to ``1e-9`` in all). Either way the master's
+  dual bound is a lower bound. SCIP's spatial branch and bound on the logarithm itself proved optima above the
+  relaxation's on some triangle sides;
 * *separation* returns a cut that the master's minimizer fails: on the segment (two reverse causal states) the most
   violated hinge :math:`-(y_0 - t)_+`, which decides convex order there; on larger simplices the most violated ridge
   :math:`-(d \cdot y - t)_+` over fixed directions of the tangent space (180 in the plane on the triangle, and
   :math:`180 (m - 2)` on the sphere with :math:`m` causal states), then the Farkas dual of the martingale-coupling LP;
 * the *certificate*: a minimizer that passes separation and the coupling LP is itself the law of a generator, so the
-  bound is the one-sided value. ``certified`` also needs SCIP to have solved that master (to optimality or to its
-  relative gap limit of ``1e-7``) and the minimizer's entropy to come within ``1e-6`` of the bound; a master stopped
-  at its time limit still gives a valid bound, but no certificate.
+  bound is the one-sided value. ``certified`` also needs that master to have been solved (to optimality or to its
+  relative gap) and the minimizer's entropy to come within ``1e-6`` of the bound; a master stopped at its time limit
+  still gives a valid bound, but no certificate.
 
 Each side starts from the canonical-heights cut of a known chain (from
 :func:`~sofic.generators.simplex_chains.simplex_chain_search`), which is tight at the law of a minimal chain.
@@ -48,11 +54,13 @@ it for an interior and gives the interior point from which Qhull :cite:`Barber19
 vertices. A part with no ball of radius ``1e-14`` inside, or fewer distinct vertices than causal states, is empty up
 to rounding and is dropped. The cells are refined one cut at a time, and a cut that would give the master more than
 ``max_corners`` cell corners in all (its weight variables) is not added: the loop stops there. The bound is numerical:
-SCIP, HiGHS and Qhull work to their own tolerances. PySCIPOpt is an optional dependency (``pip install sofic[global]``).
+HiGHS, SCIP and Qhull work to their own tolerances. Only the SOS2 master needs PySCIPOpt, an optional dependency
+(``pip install sofic[global]``).
 """
 
 from __future__ import annotations
 
+import heapq
 import math
 import time
 from collections.abc import Sequence
@@ -80,8 +88,9 @@ _MAX_CORNERS = 50_000
 _SEP_TOL = 1e-8
 # Each master's attempts after an LP error: (shortcut, SCIP's feasibility tolerance, numerics emphasis).
 _ATTEMPTS = ((True, 1e-9, False), (False, 1e-9, False), (False, 1e-8, True), (False, 1e-7, True))
-# SCIP's relative gap on each master.
+# SCIP's relative gap on each master, and the concave master's.
 _GAP = 1e-7
+_CONCAVE_GAP = 1e-10
 # The masses where each cell's chords of -w log2 w start, and how far below the entropy they may stay at the minimizer.
 _GRID = (0.0, 0.01, 0.1, 0.25, 0.5, 0.75, 1.0)
 _CHORD_TOL = 1e-9
@@ -98,15 +107,14 @@ class StrassenBoundResult:
 
     ``lower`` bounds the state entropy of every generator that is sufficient on ``side`` (``"reverse"``: each
     generator state's future is the mixture of the reverse causal states' futures under its belief; ``"forward"``: the
-    mirror image), whatever its number of states. It is the best SCIP dual bound over the masters solved.
-    ``certified`` is set when SCIP solved the last master (status ``"optimal"``, or ``"gaplimit"`` at its relative gap
-    of ``1e-7``), its minimizer passed separation and the martingale-coupling LP, and the minimizer's entropy
-    ``value`` came within ``1e-6`` of ``lower``; the side's
-    one-sided value then lies in ``[lower, value]``. ``atoms`` and ``weights`` describe that minimizer (``None`` when
-    no master returned a solution). ``cuts`` counts the cuts in the last master, ``stop`` says why the loop ended
-    (``"passes separation"``, ``"cut cap"``, ``"time"``, ``"repeated cut"``, ``"size budget"``, ``"SCIP error"`` or
-    ``"no solution"``), ``status`` is SCIP's status on the last master, and ``log`` has one entry per master, with its
-    cells and their corners.
+    mirror image), whatever its number of states. It is the best dual bound over the masters solved.
+    ``certified`` is set when the last master was solved (status ``"optimal"``, or ``"gaplimit"`` at its relative
+    gap), its minimizer passed separation and the martingale-coupling LP, and the minimizer's entropy ``value`` came
+    within ``1e-6`` of ``lower``; the side's one-sided value then lies in ``[lower, value]``. ``atoms`` and
+    ``weights`` describe that minimizer (``None`` when no master returned a solution). ``cuts`` counts the cuts in the
+    last master, ``stop`` says why the loop ended (``"passes separation"``, ``"cut cap"``, ``"time"``,
+    ``"repeated cut"``, ``"size budget"``, ``"master error"`` or ``"no solution"``), ``status`` is the last master's
+    status, and ``log`` has one entry per master, with its cells and their corners.
     """
 
     side: str
@@ -594,6 +602,254 @@ def _master(
     return out
 
 
+@dataclass(frozen=True)
+class _MasterLP:
+    """The master's constraints over the corner weights, then the cell masses, then a variable for each pushforward
+    term that no single piece covers, in :func:`scipy.optimize.linprog`'s form; ``mass`` indexes the masses."""
+
+    A_eq: Any
+    b_eq: np.ndarray
+    A_ub: Any
+    b_ub: np.ndarray
+    bounds: np.ndarray
+    mass: np.ndarray
+    corners: list[np.ndarray]
+
+
+def _master_lp(
+    P: np.ndarray, p: np.ndarray, cuts: Sequence[_Cut], cells: list[tuple[np.ndarray, dict[int, int]]]
+) -> _MasterLP:
+    """The constraints of :func:`_master_model` as one LP: the mean, each cell's mass as the sum of its corner
+    weights, and per cut the integral of ``BU - U`` at least zero, a pushforward term as one linear expression when
+    one piece is least at the images of all the cell's corners and otherwise as a variable below every piece."""
+    m, X = len(p), P.shape[0]
+    start = np.cumsum([0] + [len(V) for V, _ in cells])
+    n_lam, n_cells = int(start[-1]), len(cells)
+    corners = [np.arange(start[C], start[C + 1]) for C in range(n_cells)]
+    eq: tuple[list[int], list[int], list[float]] = ([], [], [])
+    ub: tuple[list[int], list[int], list[float]] = ([], [], [])
+
+    def put(entries: tuple[list[int], list[int], list[float]], row: int, cols: Any, vals: Any) -> None:
+        cols, vals = np.atleast_1d(cols), np.broadcast_to(np.asarray(vals, dtype=float), np.shape(np.atleast_1d(cols)))
+        entries[0].extend([row] * len(cols))
+        entries[1].extend(int(c) for c in cols)
+        entries[2].extend(float(v) for v in vals)
+
+    for c in range(m):
+        for C, (V, _) in enumerate(cells):
+            put(eq, c, corners[C], V[:, c])
+    for C in range(n_cells):
+        put(eq, m + C, [n_lam + C], 1.0)
+        put(eq, m + C, corners[C], -1.0)
+    bounds = [(0.0, 1.0)] * (n_lam + n_cells)
+    n_ub = 0
+    images = [[V @ P[x] for x in range(X)] for V, _ in cells]
+    for j, cut in enumerate(cuts):
+        A, b = cut.A, cut.b
+        big = float(np.abs(A + b[:, None]).max()) + 1e-9
+        row, n_ub = n_ub, n_ub + 1
+        for C, (V, active) in enumerate(cells):
+            k0 = active[j]
+            put(ub, row, corners[C], V @ A[k0] + b[k0])
+            for x in range(X):
+                Z = images[C][x]
+                if not Z.any():
+                    continue
+                coefs = Z @ A.T + np.outer(Z.sum(axis=1), b)
+                common = np.flatnonzero((coefs <= coefs.min(axis=1, keepdims=True) + 1e-13).all(axis=0))
+                if len(common):
+                    put(ub, row, corners[C], -coefs[:, int(common[0])])
+                    continue
+                t = len(bounds)
+                bounds.append((-big, big))
+                put(ub, row, [t], -1.0)
+                for k in range(len(b)):
+                    put(ub, n_ub, [t], 1.0)
+                    put(ub, n_ub, corners[C], -coefs[:, k])
+                    n_ub += 1
+    n_var = len(bounds)
+    A_eq = coo_matrix((eq[2], (eq[0], eq[1])), shape=(m + n_cells, n_var)).tocsr()
+    A_ub = coo_matrix((ub[2], (ub[0], ub[1])), shape=(n_ub, n_var)).tocsr()
+    b_eq = np.concatenate([np.asarray(p, dtype=float), np.zeros(n_cells)])
+    return _MasterLP(A_eq, b_eq, A_ub, np.zeros(n_ub), np.array(bounds), n_lam + np.arange(n_cells), corners)
+
+
+def _chords(lo: np.ndarray, hi: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Slopes and intercepts of the chords of ``-w log2 w`` on the intervals ``[lo, hi]`` (flat on a point)."""
+    f_lo, f_hi = np.array([_entropy_term(w) for w in lo]), np.array([_entropy_term(w) for w in hi])
+    width = hi - lo
+    slope = np.where(width > 0, (f_hi - f_lo) / np.where(width > 0, width, 1.0), 0.0)
+    return slope, f_lo - slope * lo
+
+
+def _concave_minimize(
+    lp: _MasterLP, *, time_limit: float, gap: float = _CONCAVE_GAP, reduce: bool = True
+) -> dict[str, Any]:
+    """The least ``sum_C -W_C log2 W_C`` over the masses ``W = x[lp.mass]`` of the points ``x`` of the LP, by the
+    branch and bound of :cite:`Falk1969` for separable concave programs, each node an LP solved by HiGHS
+    :cite:`Huangfu2018`. The masses of a point are a law's weights: its entropy is taken on them normalized to sum
+    to one, which the LP's tolerances can leave off by about ``1e-10``.
+
+    A node is a box of mass intervals. On it each term is replaced by its convex envelope there, its chord, and the
+    LP's minimum is a lower bound on the node; the LP's minimizer is a point of the LP, so its entropy is an upper
+    bound. The node with the least bound is split first, on the mass whose chord lies furthest below its term at the
+    minimizer, at the minimizer's mass (at the interval's midpoint when that is within ``1e-9`` of an end). The
+    intervals start from the least and largest feasible mass, by two LPs per mass. With ``reduce`` each node's box
+    is tightened by its LP's reduced costs: a mass at a bound with marginal ``mu`` moves at most
+    ``(best - bound) / mu`` from it in a point that beats the best entropy (bound reduction in the sense of
+    :cite:`Ryoo1996`), since the chords lie below the terms on the box. A node whose bound reaches the best entropy
+    is dropped.
+
+    The search stops when the least open bound comes within the relative ``gap`` of the best entropy, or at
+    ``time_limit``; ``dual`` is that bound. An LP that HiGHS's simplex fails is solved again by its interior-point
+    method; a node whose LP still fails keeps its parent's bound and is split at the midpoint of its widest interval.
+    Returns ``status`` (``optimal``, ``gaplimit``, ``timelimit`` or an error), ``dual``, the best point ``x`` and its
+    ``value``, and counts of ``nodes`` and ``lps``.
+    """
+    start = time.monotonic()
+    n, n_var = len(lp.mass), lp.bounds.shape[0]
+    options = {"primal_feasibility_tolerance": 1e-10, "dual_feasibility_tolerance": 1e-10}
+    out: dict[str, Any] = {"status": "unsolved", "dual": -math.inf, "x": None, "value": math.inf, "nodes": 0, "lps": 0}
+
+    def solve(lo: np.ndarray, hi: np.ndarray, cost: np.ndarray) -> Any:
+        bounds = lp.bounds.copy()
+        bounds[lp.mass, 0], bounds[lp.mass, 1] = lo, hi
+        c = np.zeros(n_var)
+        c[lp.mass] = cost
+        res = None
+        for method in ("highs-ds", "highs-ipm"):
+            out["lps"] += 1
+            res = linprog(
+                c, A_ub=lp.A_ub, b_ub=lp.b_ub, A_eq=lp.A_eq, b_eq=lp.b_eq, bounds=bounds, method=method, options=options
+            )
+            if res.status in (0, 2):
+                break
+        return res
+
+    lo, hi = np.zeros(n), np.ones(n)
+    for C in range(n):
+        for sign in (1.0, -1.0):
+            res = solve(lo, hi, sign * np.eye(n)[C])
+            if res.status == 2:
+                return {**out, "status": "error: the LP is infeasible", "seconds": time.monotonic() - start}
+            if res.status == 0:
+                w = sign * float(res.fun)
+                if sign > 0:
+                    lo[C] = min(max(lo[C], w - 1e-9), hi[C])
+                else:
+                    hi[C] = max(min(hi[C], w + 1e-9), lo[C])
+    best: tuple[float, np.ndarray | None] = (math.inf, None)
+    heap: list[tuple[float, int, np.ndarray, np.ndarray, Any]] = []
+    count = 0
+
+    def node(bound: float, lo: np.ndarray, hi: np.ndarray) -> tuple[float, Any] | None:
+        nonlocal best
+        slope, icpt = _chords(lo, hi)
+        res = solve(lo, hi, slope)
+        if res.status == 2:
+            return None
+        if res.status != 0:
+            return bound, None
+        W = np.clip(res.x[lp.mass], 0.0, None)
+        value = sum(_entropy_term(w) for w in W / W.sum())
+        if value < best[0]:
+            best = (value, res.x)
+        return max(bound, float(res.fun) + float(icpt.sum())), res
+
+    def reduced(bound: float, lo: np.ndarray, hi: np.ndarray, res: Any) -> None:
+        slack = best[0] - bound
+        lm, um = res.lower.marginals[lp.mass], res.upper.marginals[lp.mass]
+        up, down = lm > 1e-12, um < -1e-12
+        new_hi = np.where(up, lo + slack / np.where(up, lm, 1.0) + 1e-12, hi)
+        new_lo = np.where(down, hi - slack / np.where(down, -um, 1.0) - 1e-12, lo)
+        hi[:] = np.maximum(np.minimum(hi, new_hi), lo)
+        lo[:] = np.minimum(np.maximum(lo, new_lo), hi)
+
+    def push(bound: float, lo: np.ndarray, hi: np.ndarray) -> None:
+        nonlocal count
+        solved = node(bound, lo, hi)
+        if solved is None or solved[0] >= best[0]:
+            return
+        bound, res = solved
+        heapq.heappush(heap, (bound, count, lo, hi, res))
+        count += 1
+
+    root = node(0.0, lo, hi)
+    if root is None:
+        return {**out, "status": "error: the LP is infeasible", "seconds": time.monotonic() - start}
+    heapq.heappush(heap, (root[0], count, lo, hi, root[1]))
+    count += 1
+    status = "optimal"
+    while heap:
+        bound, _, lo, hi, res = heap[0]
+        if best[0] - bound <= gap * max(abs(best[0]), 1e-12):
+            status = "optimal" if best[0] - bound <= 1e-12 else "gaplimit"
+            break
+        if time.monotonic() - start >= time_limit:
+            status = "timelimit"
+            break
+        heapq.heappop(heap)
+        out["nodes"] += 1
+        if res is None:
+            C = int(np.argmax(hi - lo))
+            split = 0.5 * float(lo[C] + hi[C])
+        else:
+            if reduce:
+                reduced(bound, lo, hi, res)
+            W = np.clip(res.x[lp.mass], lo, hi)
+            slope, icpt = _chords(lo, hi)
+            gaps = np.array([_entropy_term(w) for w in W]) - (slope * W + icpt)
+            C = int(np.argmax(gaps))
+            if gaps[C] <= 1e-13:
+                continue
+            split = float(W[C]) if min(W[C] - lo[C], hi[C] - W[C]) > 1e-9 else 0.5 * float(lo[C] + hi[C])
+        left_hi, right_lo = hi.copy(), lo.copy()
+        left_hi[C], right_lo[C] = split, split
+        push(bound, lo.copy(), left_hi)
+        push(bound, right_lo, hi.copy())
+    dual = min(heap[0][0], best[0]) if heap else best[0]
+    out.update(status=status, dual=float(dual), x=best[1], value=best[0], seconds=time.monotonic() - start)
+    return out
+
+
+def _master_concave(
+    P: np.ndarray,
+    p: np.ndarray,
+    cuts: Sequence[_Cut],
+    *,
+    time_limit: float,
+    cells: list[tuple[np.ndarray, dict[int, int]]] | None = None,
+    gap: float = _CONCAVE_GAP,
+) -> dict[str, Any]:
+    """The master of :func:`_master` by :func:`_concave_minimize` on :func:`_master_lp`: the same bound to the
+    relative ``gap``, without SCIP. An infeasible LP is a numerical failure (the side's ε-machine law passes every
+    valid cut), returned as an error."""
+    cells = _cells(len(p), cuts) if cells is None else cells
+    lp = _master_lp(P, p, cuts, cells)
+    res = _concave_minimize(lp, time_limit=time_limit, gap=gap)
+    out: dict[str, Any] = {
+        "status": res["status"],
+        "dual": res["dual"],
+        "cells": len(cells),
+        "seconds": res["seconds"],
+        "nodes": res["nodes"],
+    }
+    if res["x"] is not None:
+        x = res["x"]
+        lams = [np.clip(x[idx], 0.0, None) for idx in lp.corners]
+        W = np.array([lc.sum() for lc in lams])
+        atoms = np.array([lc @ V for lc, (V, _) in zip(lams, cells, strict=True)])
+        keep = W > 1e-11
+        S = np.clip(atoms[keep], 0.0, None)
+        S /= S.sum(axis=1, keepdims=True)
+        weights = W[keep] / W[keep].sum()
+        out.update(atoms=S, weights=weights, primal=_entropy(weights))
+    return out
+
+
+_MASTER_NAMES = ("concave", "sos2")
+
+
 # --- the loop -----------------------------------------------------------------------------------------------------
 
 
@@ -613,8 +869,10 @@ def _bound_side(
     max_cuts: int,
     deadline: float,
     max_corners: int = _MAX_CORNERS,
+    master: str = "concave",
 ) -> StrassenBoundResult:
     start = time.monotonic()
+    solve = _master_concave if master == "concave" else _master
     polytopes = side.n > _POLYGON_STATES
     state = _initial_cells(side.n)
     cuts: list[_Cut] = []
@@ -632,7 +890,7 @@ def _bound_side(
         if left <= 0:
             stop = "time"
             break
-        res = _master(side.P, p, cuts, time_limit=left, cells=[(V, active) for V, active, _ in state])
+        res = solve(side.P, p, cuts, time_limit=left, cells=[(V, active) for V, active, _ in state])
         status = res["status"]
         entry = {
             "cuts": len(cuts),
@@ -643,7 +901,7 @@ def _bound_side(
         }
         if status.startswith("error"):
             log.append(entry)
-            stop = "SCIP error"
+            stop = "master error"
             break
         lower = max(lower, res["dual"])
         entry["lower"] = lower
@@ -696,19 +954,24 @@ def strassen_lower_bound(
     seconds: float = 30.0,
     deadline: float | None = None,
     max_corners: int = _MAX_CORNERS,
+    master: str = "concave",
 ) -> list[StrassenBoundResult]:
     """Lower bounds on the state entropy of one-sided generators with any number of states, one per side in
     ``sides``; see the module docstring.
 
     Each side gets ``seconds``, or an equal share of the time left before ``deadline`` (a :func:`time.monotonic` value)
-    if that is less, and every SCIP master gets the time its side has left. The loop adds at most ``max_cuts`` cuts to
+    if that is less, and every master gets the time its side has left. The loop adds at most ``max_cuts`` cuts to
     the side's seed, the canonical-heights cut of the chain in ``chains`` for that side (any
     :class:`~sofic.generators.simplex_chains.SimplexChainResult`; without one the loop starts from no cut). A cut that
     would give the master more than ``max_corners`` cell corners in all is not added: a seed is dropped, and any later
-    cut stops the loop (``stop="size budget"``). On a SCIP error the loop stops and keeps the best bound so far.
-    Requires PySCIPOpt (``pip install sofic[global]``).
+    cut stops the loop (``stop="size budget"``). When a master fails the loop stops and keeps the best bound so far
+    (``stop="master error"``). ``master`` is ``"concave"``, the separable concave branch and bound on HiGHS's LPs,
+    or ``"sos2"``, the SOS2 program solved by SCIP, which requires PySCIPOpt (``pip install sofic[global]``).
     """
-    _pyscipopt()
+    if master not in _MASTER_NAMES:
+        raise ValueError(f"master must be one of {_MASTER_NAMES}, not {master!r}")
+    if master == "sos2":
+        _pyscipopt()
     problem = bidir if isinstance(bidir, _GeneratorProblem) else _GeneratorProblem(bidir)
     by_name = _sides(problem, math.inf)
     lifted = problem.lifted
@@ -726,5 +989,7 @@ def strassen_lower_bound(
                 seed = _heights_cut(side.P, *_side_chain(chain))
             except np.linalg.LinAlgError:
                 seed = None
-        out.append(_bound_side(side, p, seed, max_cuts=max_cuts, deadline=now + budget, max_corners=max_corners))
+        out.append(
+            _bound_side(side, p, seed, max_cuts=max_cuts, deadline=now + budget, max_corners=max_corners, master=master)
+        )
     return out

@@ -558,9 +558,8 @@ two-step flows and this restricted use are not from the literature.
 Strassen bound on one-sided generators
 --------------------------------------
 
-:func:`~sofic.generators.strassen_bound.strassen_lower_bound` (optional dependency PySCIPOpt,
-``pip install sofic[global]``) bounds from below the state entropy of every reverse-sufficient generator, whatever
-its number of states, and of every forward-sufficient one on the mirror side. Such a generator is a finite law
+:func:`~sofic.generators.strassen_bound.strassen_lower_bound` bounds from below the state entropy of every
+reverse-sufficient generator, whatever its number of states, and of every forward-sufficient one on the mirror side. Such a generator is a finite law
 :math:`\mu` on :math:`\Delta(S^-)` that dominates its image :math:`\Phi(\mu)` under the belief updates in convex order
 :cite:`Strassen1965` (see the simplex-chain search above). After a symbol :math:`x`, emitted with probability
 :math:`m_x(y)`, a belief :math:`y` moves to :math:`f_x(y)`, so for every concave :math:`U` on the simplex, Jensen's
@@ -571,10 +570,18 @@ cutting planes:
 
 * the *master problem* puts one atom in each cell of the cuts' common refinement, on which every cut is affine.
   Merging the atoms of a cell keeps every cut (:math:`\mathcal{B} U` is superadditive) and lowers the entropy, so
-  these laws reach the minimum. Each term :math:`-w \log_2 w` is replaced by its chords on a grid of masses, which
-  lie below it, so the master is a mixed-integer linear program with an SOS2 constraint per cell :cite:`Beale1970`,
-  solved by SCIP :cite:`Achterberg2009` through PySCIPOpt :cite:`Maher2016`. Its dual bound is a lower bound, and the
-  grids gain the minimizer's masses until the chords meet the entropy there (to :math:`10^{-9}` in all);
+  these laws reach the minimum. Its constraints are linear in the cells' corner weights and its objective is the
+  separable concave :math:`\sum_C -W_C \log_2 W_C` of the cell masses, which the default ``master="concave"``
+  minimizes by the branch and bound of :cite:`Falk1969`: on a box of mass intervals each term is replaced by its
+  chord, its convex envelope there, so an LP solved by HiGHS :cite:`Huangfu2018` bounds the box from below and its
+  minimizer, a feasible law, from above. The box with the least bound is split first, at the minimizer, on the mass
+  whose chord lies furthest below its term; each box's intervals are narrowed by its LP's reduced costs
+  (bound reduction :cite:`Ryoo1996`), and the search stops at a relative gap of :math:`10^{-10}`. With
+  ``master="sos2"`` (optional dependency PySCIPOpt, ``pip install sofic[global]``) each term is replaced instead by
+  its chords on a grid of masses, an SOS2 constraint per cell :cite:`Beale1970` in a mixed-integer linear program
+  solved by SCIP :cite:`Achterberg2009` through PySCIPOpt :cite:`Maher2016` to a relative gap of :math:`10^{-7}`, and
+  the grids gain the minimizer's masses until the chords meet the entropy there (to :math:`10^{-9}` in all). Either
+  master's dual bound is a lower bound;
 * *separation* returns a cut that the minimizer fails: on the segment (two causal states) the most violated hinge
   :math:`-(y_0 - t)_+`, which decides convex order there, and on larger simplices the most violated ridge
   :math:`-(d \cdot y - t)_+` over fixed directions of the tangent space (180 in the plane on the triangle, and
@@ -583,9 +590,9 @@ cutting planes:
   and stops when the minimizer passes separation, after ``max_cuts`` cuts, or at the side's time limit.
 
 A minimizer that passes separation and the coupling LP is itself the law of a generator, so the bound is then the
-side's one-sided value. ``certified`` also needs SCIP to have solved that master (to optimality or to its relative
-gap of :math:`10^{-7}`) and the minimizer's entropy to come within :math:`10^{-6}` of the bound; a master stopped at
-its time limit gives a valid bound and no certificate. The relaxation, the separation, the cell merge, the chord
+side's one-sided value. ``certified`` also needs that master to have been solved (to optimality or to its relative
+gap) and the minimizer's entropy to come within :math:`10^{-6}` of the bound; a master stopped at its time limit
+gives a valid bound and no certificate. The relaxation, the separation, the cell merge, the chord
 refinement, the certificate and the heights cut are not from the literature.
 
 With at most three causal states the cells are polygons, clipped edge by edge. With more, a cell is the polytope that
@@ -604,11 +611,15 @@ The masters are numerically delicate. SCIP's spatial branch and bound on the log
 3-state processes, by 0.09 to 1.86 bits on 6 of them (certifying one) and by :math:`1.8 \times 10^{-6}` to
 :math:`2.6 \times 10^{-5}` on 7, and called the master infeasible on 3 more; the chords replace it. Creases that
 converge on a vertex leave cells as thin as :math:`10^{-7}` there, which are kept (without them the master loses the
-vertex's atom) and on which SCIP's LP can fail. A failed round is solved again without the linear shortcut for the
-cut terms, then with SCIP's numerics emphasis and the feasibility tolerance relaxed to :math:`10^{-8}` and to
-:math:`10^{-7}`, which only relaxes the master; after that the master keeps its last solved round, and a master with
-none stops the loop at the best bound so far. A master that SCIP calls infeasible counts as failed: the side's
-ε-machine passes every valid cut.
+vertex's atom) and on which an LP can fail. In the SOS2 master a failed round is solved again without the linear
+shortcut for the cut terms, then with SCIP's numerics emphasis and the feasibility tolerance relaxed to
+:math:`10^{-8}` and to :math:`10^{-7}`, which only relaxes the master; after that the master keeps its last solved
+round, and a master with none stops the loop at the best bound so far. In the concave master an LP that HiGHS's
+simplex fails is solved again by its interior-point method, and a box whose LP still fails keeps its parent's bound
+and is split at the midpoint of its widest interval. Its LPs run at feasibility tolerances of :math:`10^{-10}`, and a
+minimizer's entropy is taken on its masses normalized to sum to one: at :math:`10^{-9}` a law that fails a cut by
+:math:`2 \cdot 10^{-10}` can lie :math:`3 \cdot 10^{-9}` below the master's minimum in entropy. A master called
+infeasible counts as failed: the side's ε-machine passes every valid cut.
 
 With 30 cuts and 120 s per side, no bound on those 406 sides rose above the entropy of the known generator (the
 largest difference is :math:`-6 \cdot 10^{-9}`); 2 sides were certified, 10 came within :math:`10^{-6}`, and the
@@ -621,8 +632,8 @@ The pipeline runs it with ``strassen_bound=True``, right after the simplex-chain
 with a quarter of the remaining budget (30 s per side without one) and at most 30 cuts per side. The bounds go to
 ``strassen_lower`` and ``strassen_certified`` per side and into the reliability summary, and never into ``lower``:
 they bound :math:`C_g` only if some minimal generator is reverse- or forward-sufficient, which is open. The stage is
-skipped, and the log says why, on truncated and exploding builds (where it would bound the truncation), for the
-Wyner objective, and without PySCIPOpt.
+skipped, and the log says why, on truncated and exploding builds (where it would bound the truncation) and for the
+Wyner objective.
 
 API
 ===

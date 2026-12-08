@@ -43,11 +43,19 @@ def _entropy_cost(mass: float) -> float:
     return float(-mass * np.log2(mass)) if mass > 0.0 else 0.0
 
 
-def product_rectangles(pairs: list[tuple], p: np.ndarray) -> list[frozenset[int]]:
+class _EnumerationStoppedError(StochasticValidationError):
+    """:func:`product_rectangles` passed its limit or its deadline."""
+
+
+def product_rectangles(
+    pairs: list[tuple], p: np.ndarray, *, limit: int = _MAX_RECTANGLES, deadline: float | None = None
+) -> list[frozenset[int]]:
     """Blocks of joint states ``A x B`` contained in the support whose distribution is a product.
 
     Both conditions pass to sub-rectangles, so rectangles are grown one row or column at a time from
-    single cells. Blocks are sets of indices into ``pairs``.
+    single cells. Blocks are sets of indices into ``pairs``. The enumeration raises
+    :class:`~sofic.exceptions.StochasticValidationError` once it has found more than ``limit`` blocks,
+    or when ``deadline`` (a :func:`time.monotonic` value) passes, which it checks at every rectangle.
     """
     index = {pair: i for i, pair in enumerate(pairs)}
     rows = sorted({a for a, _ in pairs}, key=repr)
@@ -69,6 +77,8 @@ def product_rectangles(pairs: list[tuple], p: np.ndarray) -> list[frozenset[int]
     blocks: set[frozenset[int]] = set()
     frontier = [(frozenset([a]), frozenset([b])) for a, b in pairs]
     while frontier:
+        if deadline is not None and time.monotonic() >= deadline:
+            raise _EnumerationStoppedError("deadline")
         rect = frontier.pop()
         if rect in seen:
             continue
@@ -77,8 +87,8 @@ def product_rectangles(pairs: list[tuple], p: np.ndarray) -> list[frozenset[int]
         if block is None:
             continue
         blocks.add(block)
-        if len(blocks) > _MAX_RECTANGLES:
-            raise StochasticValidationError("functional generator search: too many product rectangles")
+        if len(blocks) > limit:
+            raise _EnumerationStoppedError(f"more than {limit:,} product rectangles")
         A, B = rect
         frontier += [(A | {a}, B) for a in rows if a not in A]
         frontier += [(A, B | {b}) for b in cols if b not in B]
@@ -113,17 +123,12 @@ def functional_cover_search(
     ``deadline`` is a :func:`time.monotonic` value. Each solve gets the time left as its limit, and a solve
     stopped there or a deadline passed between covers ends the search with ``exact`` False and the identity
     cover; ``lower`` then counts only the covers solved to optimality. With a deadline the search is skipped
-    above 20,000 product rectangles, where HiGHS runs far past its time limit.
+    above 20,000 product rectangles, where HiGHS runs far past its time limit; the enumeration of the
+    rectangles stops there, and at the deadline.
     """
     lifted = problem.lifted
     pairs, p = list(lifted.pairs), lifted.p
     n = len(pairs)
-    blocks = product_rectangles(pairs, p)
-    costs = np.array([_entropy_cost(float(p[list(b)].sum())) for b in blocks])
-    cover = np.zeros((n, len(blocks)))
-    for j, block in enumerate(blocks):
-        cover[list(block), j] = 1.0
-
     best_labels = np.arange(n)
     best_value = float(sum(_entropy_cost(float(m)) for m in p))
     cuts: list[np.ndarray] = []
@@ -133,8 +138,18 @@ def functional_cover_search(
     def stop(reason: str) -> FunctionalCoverSearch:
         return FunctionalCoverSearch(best_labels, best_value, lower, False, first or best_value, len(cuts), reason)
 
-    if deadline is not None and len(blocks) > _DEADLINE_MAX_RECTANGLES:
-        return stop(f"more than {_DEADLINE_MAX_RECTANGLES:,} product rectangles")
+    if deadline is None:
+        blocks = product_rectangles(pairs, p)
+    else:
+        try:
+            blocks = product_rectangles(pairs, p, limit=_DEADLINE_MAX_RECTANGLES, deadline=deadline)
+        except _EnumerationStoppedError as exc:
+            return stop(str(exc))
+    costs = np.array([_entropy_cost(float(p[list(b)].sum())) for b in blocks])
+    cover = np.zeros((n, len(blocks)))
+    for j, block in enumerate(blocks):
+        cover[list(block), j] = 1.0
+
     for _ in range(max_covers):
         options: dict[str, float] = {}
         if deadline is not None:

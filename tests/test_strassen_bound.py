@@ -326,7 +326,7 @@ def test_the_heights_cut_is_tight_at_a_minimal_chain():
         assert cut.gain(side.P, *law) >= -1e-9
 
 
-def test_the_bound_stays_below_the_value_and_rises(scip):
+def test_the_bound_stays_below_the_value_and_rises():
     (res,) = sb.strassen_lower_bound(_two_state(0.836, 0.788), sides=("reverse",), max_cuts=4, seconds=60.0)
     lowers = [entry["lower"] for entry in res.log]
     assert lowers == sorted(lowers)
@@ -334,8 +334,7 @@ def test_the_bound_stays_below_the_value_and_rises(scip):
     assert res.cuts == 4 and res.stop == "cut cap" and not res.certified
 
 
-@pytest.mark.slow
-def test_the_seeded_bound_certifies_the_two_state_value(scip):
+def test_the_seeded_bound_certifies_the_two_state_value():
     problem = _two_state(0.26, 0.308)
     chains = sc.simplex_chain_search(problem, sides=("reverse",), seconds=2.0, rng=np.random.default_rng(0))
     (res,) = sb.strassen_lower_bound(problem, sides=("reverse",), chains=chains, max_cuts=30, seconds=120.0)
@@ -345,8 +344,7 @@ def test_the_seeded_bound_certifies_the_two_state_value(scip):
     assert res.lower == pytest.approx(0.563239272, abs=5e-7)
 
 
-@pytest.mark.slow
-def test_the_bound_stays_below_the_causal_states_entropy_on_a_census_triangle(scip):
+def test_the_bound_stays_below_the_causal_states_entropy_on_a_census_triangle():
     """The causal states' own law is a generator on their side, so no bound passes its entropy, and each master's
     minimizer is at least the bound before it (the masters' minima rise with the cuts)."""
     problem = _census_triangle()
@@ -360,7 +358,7 @@ def test_the_bound_stays_below_the_causal_states_entropy_on_a_census_triangle(sc
             assert entry["value"] >= before["lower"] - 1e-6
 
 
-def test_the_bound_certifies_a_four_state_side(scip):
+def test_the_bound_certifies_a_four_state_side():
     """The reverse side of the period-4 process has four causal states; the bound certifies its value, log2 4."""
     problem = _period_four()
     chains = sc.simplex_chain_search(problem, sides=("reverse",), seconds=2.0, rng=np.random.default_rng(0))
@@ -369,15 +367,14 @@ def test_the_bound_certifies_a_four_state_side(scip):
     assert all(entry["corners"] >= 4 * entry["cells"] for entry in res.log)
 
 
-@pytest.mark.slow
-def test_the_bound_certifies_a_noisy_four_state_side(scip):
+def test_the_bound_certifies_a_noisy_four_state_side():
     problem = _period_four(0.6)
     chains = sc.simplex_chain_search(problem, sides=("reverse",), seconds=2.0, rng=np.random.default_rng(0))
     (res,) = sb.strassen_lower_bound(problem, sides=("reverse",), chains=chains, max_cuts=30, seconds=900.0)
     assert res.certified and res.lower == pytest.approx(2.0, abs=1e-6)
 
 
-def test_the_size_budget_stops_the_loop(scip):
+def test_the_size_budget_stops_the_loop():
     """On the segment every cell has two corners: a cut past the budget ends the loop, and a seed past it is dropped."""
     problem = _two_state(0.836, 0.788)
     (res,) = sb.strassen_lower_bound(problem, sides=("reverse",), max_cuts=4, seconds=60.0, max_corners=6)
@@ -390,31 +387,34 @@ def test_the_size_budget_stops_the_loop(scip):
     assert (res.stop, res.cuts, len(res.log)) == ("size budget", 0, 1)
 
 
-def test_a_master_at_its_time_limit_certifies_nothing(scip, monkeypatch):
-    """A minimizer that passes separation is no certificate when SCIP stopped early (its dual may be far below)."""
+@pytest.mark.parametrize("master", ["concave", "sos2"])
+def test_a_master_at_its_time_limit_certifies_nothing(monkeypatch, master):
+    """A minimizer that passes separation is no certificate when the master stopped early (its dual may be far
+    below)."""
+    name = "_master_concave" if master == "concave" else "_master"
     side, p_own = _side("segment")
     S, pi, _ = _event_chain()
     stopped = {"status": "timelimit", "dual": 0.1, "cells": 1, "seconds": 0.0, "atoms": S, "weights": pi}
     stopped["primal"] = sc._entropy(pi)
-    monkeypatch.setattr(sb, "_master", lambda *args, **kwargs: stopped)
-    res = sb._bound_side(side, p_own, None, max_cuts=5, deadline=math.inf)
+    monkeypatch.setattr(sb, name, lambda *args, **kwargs: stopped)
+    res = sb._bound_side(side, p_own, None, max_cuts=5, deadline=math.inf, master=master)
     assert res.stop == "passes separation" and not res.certified and res.lower == 0.1
-    monkeypatch.setattr(sb, "_master", lambda *args, **kwargs: {**stopped, "status": "optimal"})
-    assert not sb._bound_side(side, p_own, None, max_cuts=5, deadline=math.inf).certified
-    monkeypatch.setattr(sb, "_master", lambda *args, **kwargs: {**stopped, "status": "optimal", "dual": _EVENT_VALUE})
-    assert sb._bound_side(side, p_own, None, max_cuts=5, deadline=math.inf).certified
+    monkeypatch.setattr(sb, name, lambda *args, **kwargs: {**stopped, "status": "optimal"})
+    assert not sb._bound_side(side, p_own, None, max_cuts=5, deadline=math.inf, master=master).certified
+    monkeypatch.setattr(sb, name, lambda *args, **kwargs: {**stopped, "status": "optimal", "dual": _EVENT_VALUE})
+    assert sb._bound_side(side, p_own, None, max_cuts=5, deadline=math.inf, master=master).certified
 
 
-def test_a_scip_error_keeps_the_best_bound(scip, monkeypatch):
+def test_a_master_error_keeps_the_best_bound(monkeypatch):
     side, p_own = _side("segment")
     S, w = np.eye(2), p_own
     first = {"status": "optimal", "dual": 0.05, "cells": 1, "seconds": 0.0, "atoms": S, "weights": w, "primal": 0.6}
     replies = iter([first])
-    error = {"status": "error: SCIP: error in LP solver!", "dual": -math.inf, "cells": 1, "seconds": 0.0}
-    monkeypatch.setattr(sb, "_master", lambda *args, **kwargs: next(replies, error))
+    error = {"status": "error: an LP failed", "dual": -math.inf, "cells": 1, "seconds": 0.0}
+    monkeypatch.setattr(sb, "_master_concave", lambda *args, **kwargs: next(replies, error))
     monkeypatch.setattr(sb, "_separate", lambda *args: sb._hinge(0.5))
     res = sb._bound_side(side, p_own, None, max_cuts=5, deadline=math.inf)
-    assert (res.stop, res.lower, res.certified, res.cuts) == ("SCIP error", 0.05, False, 1)
+    assert (res.stop, res.lower, res.certified, res.cuts) == ("master error", 0.05, False, 1)
 
 
 def _flaky(scip, tried: list[float], fails, verdict: str = "error"):
@@ -477,12 +477,114 @@ def test_the_chords_close_on_the_minimizer(scip):
     assert res["dual"] - 1e-12 <= res["primal"] <= res["dual"] + 1e-6
 
 
-def test_a_side_out_of_time_reports_no_bound(scip):
+_LOOP_SIDES = {
+    "segment": (lambda: _two_state(0.836, 0.788), "reverse"),
+    "triangle reverse": (_triangle, "reverse"),
+    "triangle forward": (_triangle, "forward"),
+    "census triangle": (_census_triangle, "reverse"),
+    "period four": (_period_four, "reverse"),
+}
+
+
+@pytest.mark.parametrize("which", sorted(_LOOP_SIDES))
+def test_the_concave_master_matches_the_sos2_master_on_the_loops_masters(scip, monkeypatch, which):
+    """Each master of an SOS2 run, solved again by the concave master: the same bound to ``1e-9``."""
+    problem, side = _LOOP_SIDES[which][0](), _LOOP_SIDES[which][1]
+    seen = []
+    master = sb._master
+
+    def recorded(P, p, cuts, **kwargs):
+        res = master(P, p, cuts, **kwargs)
+        seen.append((P, p, list(cuts), kwargs["cells"], res))
+        return res
+
+    monkeypatch.setattr(sb, "_master", recorded)
+    chains = sc.simplex_chain_search(problem, sides=(side,), seconds=2.0, rng=np.random.default_rng(0))
+    sb.strassen_lower_bound(problem, sides=(side,), chains=chains, max_cuts=4, seconds=120.0, master="sos2")
+    solved = [entry for entry in seen if entry[4]["status"] == "optimal"]
+    assert solved
+    for P, p, cuts, cells, res in solved:
+        mine = sb._master_concave(P, p, cuts, time_limit=60.0, cells=cells)
+        assert mine["status"] in sb._SOLVED and mine["cells"] == res["cells"]
+        assert mine["dual"] == pytest.approx(res["dual"], abs=1e-9)
+        assert mine["dual"] <= res["primal"] + 1e-9 and res["dual"] <= mine["primal"] + 1e-9
+
+
+@_SETTINGS
+@given(_sides_st, _pq, _pq, st.integers(0, 2**31 - 1), st.integers(0, 3), st.integers(0, 3))
+def test_the_concave_master_is_a_lower_bound_that_rises_with_the_cuts(which, p, q, seed, n_cuts, extra):
+    """A generator law passes every cut (each a concave function), so no master's bound passes its entropy; a further
+    cut can only raise the master's minimum."""
+    side, p_own = _side(which, p, q)
+    rng = np.random.default_rng(seed)
+    S, w = _chain_law(side, rng, extra)
+    assert np.allclose(w @ S, p_own, atol=1e-8)
+    cuts = [_random_cut(rng, side.n, int(rng.integers(1, 4))) for _ in range(n_cuts + 1)]
+    fewer = sb._master_concave(side.P, p_own, cuts[:-1], time_limit=60.0)
+    more = sb._master_concave(side.P, p_own, cuts, time_limit=60.0)
+    for res in (fewer, more):
+        assert res["status"] in sb._SOLVED
+        assert res["dual"] <= sc._entropy(w) + 1e-9
+        assert res["dual"] <= res["primal"] + 1e-12
+    assert more["dual"] >= fewer["dual"] - 1e-8
+    assert more["primal"] >= fewer["dual"] - 1e-9
+
+
+def test_a_failed_lp_keeps_the_concave_master_a_lower_bound(monkeypatch):
+    """Every third LP fails in both of HiGHS's methods: the failed nodes keep their parents' bounds, and the bound
+    stays below the master's minimum."""
+    side, p_own = _side("segment")
+    cuts = [sb._hinge(_FIRST_HINGE), sb._hinge(0.5)]
+    exact = sb._master_concave(side.P, p_own, cuts, time_limit=30.0)
+    calls = {"n": 0}
+    real = sb.linprog
+
+    def flaky(*args, **kwargs):
+        calls["n"] += 1
+        res = real(*args, **kwargs)
+        if calls["n"] % 3 == 0:
+            res.status = 4
+        return res
+
+    monkeypatch.setattr(sb, "linprog", flaky)
+    res = sb._master_concave(side.P, p_own, cuts, time_limit=30.0)
+    assert res["status"] in sb._SOLVED and res["nodes"] > 0
+    assert res["dual"] <= exact["primal"] + 1e-9
+
+
+def test_an_infeasible_concave_master_is_an_error(monkeypatch):
+    """The side's ε-machine law passes every valid cut, so an infeasible LP is a numerical failure."""
+    side, p_own = _side("segment")
+    monkeypatch.setattr(sb, "linprog", lambda *args, **kwargs: types.SimpleNamespace(status=2, x=None, fun=None))
+    res = sb._master_concave(side.P, p_own, [sb._hinge(0.5)], time_limit=30.0)
+    assert res["status"].startswith("error") and res["dual"] == -math.inf and "atoms" not in res
+
+
+def test_the_concave_minimizer_stops_at_its_time_limit_and_closes_on_a_capped_simplex():
+    lp = sb._MasterLP(
+        A_eq=np.ones((1, 3)),
+        b_eq=np.ones(1),
+        A_ub=np.eye(3),
+        b_ub=np.full(3, 0.6),
+        bounds=np.array([[0.0, 1.0]] * 3),
+        mass=np.arange(3),
+        corners=[],
+    )
+    stopped = sb._concave_minimize(lp, time_limit=0.0)
+    assert stopped["status"] == "timelimit" and stopped["nodes"] == 0
+    assert 0.0 < stopped["dual"] < stopped["value"] - 0.1
+    solved = sb._concave_minimize(lp, time_limit=60.0)
+    assert solved["status"] in ("optimal", "gaplimit")
+    assert solved["dual"] == pytest.approx(sb._entropy(np.array([0.6, 0.4])), abs=1e-9)
+    assert solved["value"] == pytest.approx(solved["dual"], abs=1e-9)
+
+
+def test_a_side_out_of_time_reports_no_bound():
     (res,) = sb.strassen_lower_bound(_two_state(0.836, 0.788), sides=("reverse",), deadline=0.0)
     assert (res.stop, res.lower, res.certified) == ("time", -math.inf, False)
 
 
-def test_the_pipeline_reports_the_bound_per_side(scip, monkeypatch):
+def test_the_pipeline_reports_the_bound_per_side(monkeypatch):
     monkeypatch.setattr(gs, "_STRASSEN_SECONDS", 3.0)
     kwargs = {"stages": ("machines", "chains"), "coverage": "off", "generator_heaviest_term": False}
     bidir = _two_state(0.26, 0.308).bidir
@@ -519,11 +621,14 @@ def test_the_stage_is_skipped_on_a_truncation_and_for_the_wyner_objective():
         assert stage["skipped"] == reason and result.strassen_lower is None
 
 
-def test_the_stage_is_skipped_without_pyscipopt(monkeypatch):
+def test_the_stage_runs_without_pyscipopt(monkeypatch):
+    """The concave master needs only SciPy; the SOS2 master still needs PySCIPOpt."""
+
     def missing():
         raise ImportError("strassen_lower_bound needs PySCIPOpt")
 
     monkeypatch.setattr(sb, "_pyscipopt", missing)
+    monkeypatch.setattr(gs, "_STRASSEN_SECONDS", 3.0)
     result = gs._bracket_search(
         _two_state(0.26, 0.308).bidir,
         objective="entropy",
@@ -534,7 +639,11 @@ def test_the_stage_is_skipped_without_pyscipopt(monkeypatch):
         rng=np.random.default_rng(0),
     )
     (stage,) = [s for s in result.stages if s["stage"] == "Strassen bound"]
-    assert stage["skipped"] == "strassen_lower_bound needs PySCIPOpt" and result.strassen_lower is None
+    assert "skipped" not in stage and set(result.strassen_lower) == {"reverse", "forward"}
+    with pytest.raises(ImportError, match="PySCIPOpt"):
+        sb.strassen_lower_bound(_two_state(0.26, 0.308), sides=("reverse",), master="sos2")
+    with pytest.raises(ValueError, match="master must be one of"):
+        sb.strassen_lower_bound(_two_state(0.26, 0.308), sides=("reverse",), master="simplex")
 
 
 def test_the_stage_is_skipped_on_an_exploding_build(monkeypatch):
