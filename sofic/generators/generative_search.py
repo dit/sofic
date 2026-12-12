@@ -133,6 +133,7 @@ from sofic.generators.separating_generators import (
     theorem_generator,
 )
 from sofic.generators.simplex_chains import SimplexChainResult, simplex_chain_search
+from sofic.generators.word_bound import WordBound, word_bound
 from sofic.graph import ATTR_EMISSION, ATTR_PROB, TransitionGraph
 
 _MAX_RECTANGLES = 7
@@ -221,7 +222,9 @@ class GenerativeModelResult:
     ``cg_exceeds_g=False`` does not prove :math:`C_g = \\op{G}{S^+ : S^-}`. ``model`` and ``upper`` always come
     from a candidate whose word process was checked against the source (``_reproduction_error``);
     ``reproduction_error`` is that deviation, and ``certified`` requires it to be within the certification
-    tolerance. ``structure`` describes the generator: its state count and weights, whether its state is a
+    tolerance. ``word_bound`` (:func:`~sofic.generators.word_bound.word_bound`) bounds that deviation at every word
+    length: ``word_bound(n)`` is at least the sum over words of length ``n`` of the differences of their probabilities.
+    ``structure`` describes the generator: its state count and weights, whether its state is a
     function of :math:`(S^+, S^-)` (``functional``), and the largest violation of the lifting conditions
     (``lifting_residual``, bits; ``lifted`` when it vanishes, so the lift of its channel generates too).
     ``decomposition`` holds the generator itself as plain lists, for saving and later study: state names (as in
@@ -256,6 +259,7 @@ class GenerativeModelResult:
     objective: str = "entropy"
     budget_exhausted: bool = False
     reproduction_error: float | None = None
+    word_bound: WordBound | None = None
     structure: dict[str, Any] | None = None
     decomposition: dict[str, Any] | None = None
     restricted_lower: float | None = None
@@ -297,6 +301,7 @@ def _reliability_summary(result: GenerativeModelResult) -> dict[str, Any]:
         "persistent_crypticity_theorem_applies": result.persistent_crypticity_theorem_applies,
         "budget_exhausted": result.budget_exhausted,
         "reproduction_error": result.reproduction_error,
+        "word_bound_100": None if result.word_bound is None else result.word_bound(100),
         "structure": result.structure,
         "restricted_lower": result.restricted_lower,
         "restricted_states": result.restricted_states,
@@ -631,6 +636,7 @@ def _forward_only_result(
                 stages=log,
                 budget_exhausted=exhausted,
                 reproduction_error=error,
+                word_bound=word_bound(model, forward),
                 structure={
                     "n_states": len(start),
                     "weights": sorted((float(w) for w in start), reverse=True),
@@ -744,6 +750,7 @@ def _try_best_candidate(
             lower_certified=lower_certified,
             objective=objective,
             reproduction_error=error,
+            word_bound=word_bound(model, reference),
             structure=_generator_structure(problem, seed, 1e-9),
             decomposition=_generator_decomposition(problem, seed, 1e-9),
         )

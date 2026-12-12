@@ -1,0 +1,148 @@
+"""The sound bound on the word-probability deviation of two HMMs at every word length."""
+
+from __future__ import annotations
+
+import numpy as np
+from hypothesis import given, settings
+from hypothesis import strategies as st
+
+from sofic.examples import golden_mean
+from sofic.generators.generative_search import generative_model
+from sofic.generators.matrices import start_vector, symbol_matrices
+from sofic.generators.mealy import MealyHMM
+from sofic.generators.minimal_generative_model import _difference_automaton, _equivalence_error
+from sofic.generators.word_bound import word_bound
+
+
+def _hmm(initial, transitions, alphabet=("0", "1")):
+    hmm = MealyHMM(observation_alphabet=frozenset(alphabet), initial_distribution=initial)
+    for state in initial:
+        hmm.graph.add_state(state)
+    for source, target, symbol, p in transitions:
+        hmm.add_transition(source, target, symbol, p)
+    return hmm
+
+
+def _l1(model, reference, n):
+    """The sum over words of length ``n`` of ``|P_1(w) - P_2(w)|``."""
+    start, blocks = _difference_automaton(model, reference)
+    layer = [start]
+    for _ in range(n):
+        layer = [v @ M for v in layer for M in blocks.values()]
+    return sum(abs(float(v.sum())) for v in layer)
+
+
+def _coin():
+    return _hmm({"c": 1.0}, [("c", "c", "0", 0.5), ("c", "c", "1", 0.5)])
+
+
+def _echo(eta):
+    # a fair coin that, with probability eta, repeats its last symbol once from a hidden state; every symbol
+    # still has probability 1/2, and words of length 2 differ from the coin's by eta / 4
+    pi_b = eta / (2 * (1 + eta))
+    return _hmm(
+        {"a": 1 / (1 + eta), "b0": pi_b, "b1": pi_b},
+        [
+            ("a", "a", "0", (1 - eta) / 2),
+            ("a", "b0", "0", eta / 2),
+            ("a", "a", "1", (1 - eta) / 2),
+            ("a", "b1", "1", eta / 2),
+            ("b0", "a", "0", 1.0),
+            ("b1", "a", "1", 1.0),
+        ],
+    )
+
+
+def _random_hmm(rng, k, symbols=("0", "1")):
+    hmm = MealyHMM(
+        initial_distribution=dict(enumerate(rng.dirichlet(np.ones(k)))), observation_alphabet=frozenset(symbols)
+    )
+    for w in range(k):
+        hmm.graph.add_state(w)
+    for w in range(k):
+        mask = rng.random((len(symbols), k)) < 0.5
+        mask[rng.integers(len(symbols)), rng.integers(k)] = True
+        weights = np.where(mask, rng.random(mask.shape), 0.0)
+        weights /= weights.sum()
+        for (xi, v), p in np.ndenumerate(weights):
+            if p > 0:
+                hmm.add_transition(w, v, symbols[xi], float(p))
+    return hmm
+
+
+def _split(hmm, share):
+    """The same process, with state 0 split into two copies that share its incoming mass."""
+    mealy = hmm.to_mealy()
+    mats = {x: np.asarray(M, float) for x, M in symbol_matrices(mealy).items()}
+    start = np.asarray(start_vector(mealy, None), float)
+    copies = {0: (("0a", share), ("0b", 1 - share))}
+    initial = {name: start[i] * f for i in range(len(start)) for name, f in copies.get(i, ((i, 1.0),))}
+    out = MealyHMM(observation_alphabet=frozenset(mats), initial_distribution=initial)
+    for state in initial:
+        out.graph.add_state(state)
+    for x, M in mats.items():
+        for (i, j), p in np.ndenumerate(M):
+            if p > 0:
+                for source, _ in copies.get(i, ((i, 1.0),)):
+                    for target, f in copies.get(j, ((j, 1.0),)):
+                        out.add_transition(source, target, x, p * f)
+    return out
+
+
+def test_presentations_of_one_process_are_bounded_by_zero() -> None:
+    g = golden_mean(0.5)
+    split = _hmm(
+        {"A1": 1 / 3, "A2": 1 / 3, "B": 1 / 3},
+        [
+            *((source, target, "0", 0.25) for source in ("A1", "A2") for target in ("A1", "A2")),
+            ("A1", "B", "1", 0.5),
+            ("A2", "B", "1", 0.5),
+            ("B", "A1", "0", 0.5),
+            ("B", "A2", "0", 0.5),
+        ],
+    )
+    for model in (g, split):
+        bound = word_bound(model, g)
+        assert [bound(n) for n in (0, 1, 10, 1000)] == [0.0] * 4
+
+
+def test_processes_that_differ_on_pairs() -> None:
+    alternating = _hmm({"A": 0.5, "B": 0.5}, [("A", "B", "0", 1.0), ("B", "A", "1", 1.0)])
+    bound = word_bound(_coin(), alternating)
+    assert bound(2) >= _l1(_coin(), alternating, 2) == 1.0
+
+
+def test_a_deviation_the_search_prunes_is_bounded() -> None:
+    # the hidden state is visited with weight 1e-8, below the search's tolerance, so the old check sees nothing
+    echo, coin = _echo(1e-8), _coin()
+    assert _equivalence_error(echo, coin) < 1e-15
+    assert _l1(echo, coin, 2) > 0.99e-8
+    bound = word_bound(echo, coin)
+    for n in (1, 2, 4, 8):
+        assert _l1(echo, coin, n) <= bound(n) <= 10 * max(_l1(echo, coin, n), 1e-8)
+    assert bound(100) > 1e-8
+
+
+def test_the_search_reports_the_bound() -> None:
+    result = generative_model(golden_mean(0.5), hmm_search=False, rng=np.random.default_rng(0))
+    assert result.word_bound is not None and result.word_bound(100) <= 1e-10
+    assert result.stages[-1]["word_bound_100"] == result.word_bound(100)
+
+
+@settings(max_examples=30, deadline=None)
+@given(st.integers(0, 2**31 - 1))
+def test_bound_holds_for_random_pairs(seed) -> None:
+    rng = np.random.default_rng(seed)
+    model, reference = (_random_hmm(rng, int(rng.integers(1, 4))) for _ in range(2))
+    bound = word_bound(model, reference)
+    for n in range(6):
+        assert bound(n) >= _l1(model, reference, n) - 1e-12
+
+
+@settings(max_examples=30, deadline=None)
+@given(st.integers(0, 2**31 - 1), st.floats(0.2, 0.8))
+def test_split_presentations_stay_at_rounding(seed, share) -> None:
+    hmm = _random_hmm(np.random.default_rng(seed), 3)
+    bound = word_bound(_split(hmm, share), hmm)
+    for n in (1, 10, 100):
+        assert bound(n) <= 1e-10 * n
