@@ -102,6 +102,7 @@ def test_an_exploding_build_is_bracketed_from_the_forward_machine(monkeypatch) -
     assert result.upper_source == "epsilon machine"
     assert result.upper == pytest.approx(_golden_mean_entropy(), abs=1e-12)
     assert result.reproduction_error is not None and result.reproduction_error < 1e-12
+    assert result.word_bound is not None and result.word_bound(100) <= 1e-10
     assert not result.certified
     assert result.decomposition is None
     assert result.structure is not None and result.structure["n_states"] == 2

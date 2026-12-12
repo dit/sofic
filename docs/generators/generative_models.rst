@@ -181,7 +181,8 @@ Two narrower tools share the same equations:
   length 8). Every candidate the pipeline reports is therefore checked against
   the source's word process: word probabilities up to a fixed length, and a
   difference-automaton test (Schützenberger, Tzeng) over words that span all word
-  vectors, so a candidate that matches short words but drifts later is rejected. :func:`~sofic.generators.coupled_generators.bilevel_search`
+  vectors, so a candidate that matches short words but drifts later is rejected; the reported generator also gets a
+  proved bound at every word length (`A sound word check`_). :func:`~sofic.generators.coupled_generators.bilevel_search`
   (experimental) searches channels against this violation.
 
 All three searches are local and return upper bounds on :math:`C_g` for the
@@ -233,6 +234,7 @@ runs the same search when the bidirectional machine is already known.
    result.separating_variables_generate           # some G optimum passed kernel LP
    result.model                                   # the generator, verified against the source
    result.reproduction_error                      # its word-process deviation from the source
+   result.word_bound(100)                         # a proved bound on that deviation at word length 100
    result.structure                               # states, weights, functional, lifted
    result.decomposition                           # pi, Q, R, K with labels (JSON-ready)
 
@@ -292,6 +294,30 @@ bound, before the lookahead generator and the searches seeded by the exact-commo
 generator meets the lower bound. On 306 archive processes (binary 2- and 3-state and ternary 2-state ε-machines) it
 went below the best known upper bound on 42, by more than :math:`10^{-6}` on 22 and by up to 0.295 bits; half the
 final values came within 0.57 s.
+
+A sound word check
+------------------
+
+The difference-automaton test does not expand a word whose vector lies within its rank tolerance of the span of the
+words it keeps, so a pass bounds only the words it visits: a generator that differs from the source along a direction
+it excites weakly can pass and still drift at longer words. :func:`~sofic.generators.word_bound.word_bound` turns a
+span into a proved bound at every word length. For the difference automaton with start vector :math:`v_\varnothing`
+and symbol matrices :math:`N_x` of size :math:`m`, any subspace :math:`S` with orthogonal projector :math:`P` gives
+
+.. math::
+
+   \sum_{|w| = n} |P_1(w) - P_2(w)| \le \|P \mathbb{1}\|_2 \, (\sigma \rho^n + E_n) + E_n, \qquad
+   E_n \le (\rho + \delta)^n (e_0 + \sigma) - \sigma \rho^n,
+
+with :math:`e_0 = \|v_\varnothing (I - P)\|_1`, :math:`\delta = \sqrt{m} \sum_x \|P N_x (I - P)\|_2`, :math:`\rho` the
+largest row sum of :math:`\sum_x |N_x|` and :math:`\sigma = \|v_\varnothing\|_1`. At the span of every word vector,
+:math:`\delta = e_0 = 0`, and :math:`P \mathbb{1} = 0` exactly when the processes agree :cite:`Tzeng1992`. The
+constants are computed in exact rational arithmetic and rounded up, for the spans the search keeps at several
+tolerances and the leading singular subspaces of the vectors of the shortest words, and the least bound is kept;
+``result.word_bound`` holds it for the reported generator. Two presentations of one process get a bound at the level
+of rounding, growing like :math:`2 n \delta`. A numerical generator that agrees with the source only to a tolerance
+gets about that tolerance divided by the smallest singular value of the word vectors along the span, since the bound
+charges the worst direction of the span at full weight.
 
 Wyner and functional generators
 -------------------------------
@@ -668,6 +694,8 @@ Coupled generators and bounds
 .. autoclass:: sofic.generators.strassen_bound.StrassenBoundResult
 .. autoclass:: sofic.generators.generative_search.GenerativeModelResult
    :members: certified, gap, g_optima_generate
+.. autofunction:: sofic.generators.word_bound.word_bound
+.. autoclass:: sofic.generators.word_bound.WordBound
 .. autofunction:: sofic.generators.coverage_bound.coverage_entropy_lower
 .. autofunction:: sofic.generators.coverage_bound.mu1_optimize
 .. autofunction:: sofic.generators.coverage_bound.mu1_vertex

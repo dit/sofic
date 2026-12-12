@@ -953,8 +953,16 @@ def _equivalence_error(model: Any, reference: Any, *, rank_tol: float = 1e-7) ->
     so far; at most ``n1 + n2`` are kept, and every word's ``v_w`` lies in their span (Schutzenberger,
     Tzeng). In exact arithmetic the processes are therefore equal iff every visited word has deviation 0.
     Returns the largest ``|v_w . 1|`` over the visited words, which include words far longer than any fixed
-    cutoff along the directions where the two processes could differ.
+    cutoff along the directions where the two processes could differ. Words within ``rank_tol`` of the kept span
+    are not expanded, so a small value bounds only the visited words; :func:`~sofic.generators.word_bound.word_bound`
+    turns the kept span into a bound at every word length.
     """
+    start, blocks = _difference_automaton(model, reference)
+    return _span_search(start, blocks, rank_tol)[1]
+
+
+def _difference_automaton(model: Any, reference: Any) -> tuple[np.ndarray, dict[Hashable, np.ndarray]]:
+    """Start vector ``[s1, -s2]`` and block-diagonal symbol matrices of two HMMs' difference automaton."""
     from sofic.generators.matrices import start_vector, symbol_matrices
 
     m1, m2 = model.to_mealy(), reference.to_mealy()
@@ -970,11 +978,20 @@ def _equivalence_error(model: Any, reference: Any, *, rank_tol: float = 1e-7) ->
         if x in B:
             M[n1:, n1:] = np.asarray(B[x], dtype=float)
         blocks[x] = M
-    ones = np.ones(n1 + n2)
+    return np.concatenate([s1, -s2]), blocks
+
+
+def _span_search(
+    start: np.ndarray, blocks: dict[Hashable, np.ndarray], rank_tol: float
+) -> tuple[list[np.ndarray], float]:
+    """Breadth-first search of the difference automaton: the orthonormal basis of the kept span, and the largest
+    ``|v_w . 1|`` over the visited words and the one-step extensions of the last kept ones."""
+    m = len(start)
+    ones = np.ones(m)
     basis: list[np.ndarray] = []
-    queue = [np.concatenate([s1, -s2])]
+    queue = [start]
     error = 0.0
-    while queue and len(basis) < n1 + n2:
+    while queue and len(basis) < m:
         v = queue.pop(0)
         error = max(error, abs(float(v @ ones)))
         residual = v.copy()
@@ -988,7 +1005,7 @@ def _equivalence_error(model: Any, reference: Any, *, rank_tol: float = 1e-7) ->
         queue.extend(v @ M for M in blocks.values())
     for v in queue:  # one-step extensions of the last kept words
         error = max(error, abs(float(v @ ones)))
-    return error
+    return basis, error
 
 
 def _model_from_channel(

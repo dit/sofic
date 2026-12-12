@@ -17,6 +17,26 @@ brute-force reference or a closed-form value and has a regression test.
   forward states emit as the forward machine does, `Σ_γ π(α, γ) Pr(x | (α, γ)) = π⁺(α) Pr(x | α)`, before the
   anatomy-gap and support tie-breaks.
 
+### A sound word check
+
+- New `sofic.generators.word_bound`: `word_bound(model, reference)` bounds `Σ_{|w| = n} |P_1(w) - P_2(w)|`, twice the
+  total variation distance of two HMMs' laws of words of length `n`, for every `n`. The difference-automaton test
+  (`_equivalence_error`) does not expand a word within its rank tolerance of the span it keeps, so a pass bounded only
+  the words it visited: a 4-state generator of a binary 3-state process passed it at `1.1e-12` while its words of
+  length 6 were off by `9.7e-9`, and a fair coin that repeats a symbol from a hidden state of weight `1e-8` passes at
+  `1.1e-16` while its words of length 2 differ by `1e-8` in total. For any subspace `S` with orthogonal projector `P`
+  the deviation at length `n` is at most `‖P1‖ (σρ^n + E_n) + E_n` with `E_n ≤ (ρ + δ)^n (e_0 + σ) - σρ^n`, where
+  `δ` bounds how far the symbol matrices carry `S` out of itself and `e_0` how far the start vector lies outside it
+  (proof in the module docstring; at the span of every word vector `δ = e_0 = 0`, and `P1 = 0` exactly when the
+  processes agree, Tzeng 1992). The constants are computed in exact rational arithmetic and rounded up, for the spans
+  the search keeps at tolerances `1e-3` to `1e-13` and the leading singular subspaces of the shortest words' vectors;
+  the least bound at length 100 is returned as a `WordBound`, called with `n`. Presentations of one process get 0 or a
+  bound at rounding level times `n`; a polished numerical generator gets about its tolerance divided by the smallest
+  singular value of the word vectors along the span (`5e-8` at length 100 for generators whose words agree to
+  `3e-12`).
+- `GenerativeModelResult.word_bound` holds the bound for the reported generator against the source, and the
+  reliability summary reports it at length 100 (`word_bound_100`).
+
 ### Strassen bound on one-sided generators
 
 - New `sofic.generators.strassen_bound`: `strassen_lower_bound(bidir)` bounds from below the state entropy of every
