@@ -22,7 +22,7 @@ brute-force reference or a closed-form value and has a regression test.
 - New `sofic.generators.word_bound`: `word_bound(model, reference)` bounds `Σ_{|w| = n} |P_1(w) - P_2(w)|`, twice the
   total variation distance of two HMMs' laws of words of length `n`, for every `n`. The difference-automaton test
   (`_equivalence_error`) does not expand a word within its rank tolerance of the span it keeps, so a pass bounded only
-  the words it visited: a 4-state generator of a binary 3-state process passed it at `1.1e-12` while its words of
+  the words it visited: a 6-state generator of a binary 3-state process passed it at `1.1e-12` while its words of
   length 6 were off by `9.7e-9`, and a fair coin that repeats a symbol from a hidden state of weight `1e-8` passes at
   `1.1e-16` while its words of length 2 differ by `1e-8` in total. For any subspace `S` with orthogonal projector `P`
   the deviation at length `n` is at most `‖P1‖ (σρ^n + E_n) + E_n` with `E_n ≤ (ρ + δ)^n (e_0 + σ) - σρ^n`, where
@@ -36,6 +36,19 @@ brute-force reference or a closed-form value and has a regression test.
   `3e-12`).
 - `GenerativeModelResult.word_bound` holds the bound for the reported generator against the source, and the
   reliability summary reports it at length 100 (`word_bound_100`).
+- `word_bound` also bounds the deviation direction by direction along a basis of each span: it tracks a bound on the
+  mass the words put on each direction, which that direction's leak out of the span multiplies, instead of charging
+  every direction at the rate of the worst (proof in the module docstring). The constants are exact and rounded up,
+  and the recursion runs in floating point with each step inflated by its rounding error. Three bases are tried per
+  span, and the bound at each length is the lesser of the two, nondecreasing in `n` (`WordBound.directions`). On
+  fourteen polished generators of binary 3-state processes whose words agree to about `1e-12`, the bound at length
+  17 is within 10× the actual deviation on ten and within 36× on all (33× to 1228× before). The 6-state generator
+  above gets `2.6e-7` at length 6 and `8.0e-6` at length 100 (`4.4e-5` and `6.4e-4` before). The exact projector
+  now uses fraction-free (Bareiss) elimination, which makes the bound 2.5× to 4× faster.
+- `simplex_chain_search` checks every iterate that passes its Tzeng-basis word check with the word bound at length
+  100, at the span its search keeps at `1e-9`, when the generator and the ε-machine have at most 32 states together;
+  `SimplexChainResult.word_error` reports that bound. A hidden detour of weight `1e-9` passed the Tzeng check at
+  `2e-11` while the laws of words of length 8 differed by `2.7e-10`; it now gets `2.0e-8` and is rejected.
 
 ### Strassen bound on one-sided generators
 

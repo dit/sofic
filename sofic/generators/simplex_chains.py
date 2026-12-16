@@ -29,7 +29,9 @@ in reversed time.
   to the pool, so the next assignment step flips the assignment there.
 
 Each side starts from its own ε-machine (the atoms at the vertices), so its result is never worse than that
-machine's entropy, and every accepted iterate passes a word check over a Tzeng basis :cite:`Tzeng1992`. With cryptic
+machine's entropy, and every accepted iterate passes a word check over a Tzeng basis :cite:`Tzeng1992` and then,
+when it and the ε-machine have at most 32 states together, the bound of
+:func:`~sofic.generators.word_bound.word_bound` on its word probabilities up to length 100. With cryptic
 orders at most :math:`\kappa`, every generator synchronizes to both causal states within :math:`\kappa` symbols, so
 the support of each atom is a face of the complex of states whose sets of length-:math:`\kappa` words are pairwise
 disjoint, and pool points off that complex are dropped. The chain construction, the search and the synchronization
@@ -53,11 +55,14 @@ from scipy.sparse import coo_matrix
 
 from sofic.generators.bidirectional_epsilon_machine import BidirectionalEpsilonMachine
 from sofic.generators.coupled_generators import _GeneratorProblem
+from sofic.generators.word_bound import _automaton_bound
 
 __all__ = ["SimplexChainResult", "simplex_chain_search"]
 
 _DEPTH, _POOL_CAP, _N_RANDOM, _N_RAYS, _STARTS = 3, 60, 12, 24, 6
 _EXACT = 1e-10
+# The exact rational arithmetic of the word bound grows like the fourth power of the joint space's dimension.
+_BOUND_STATES = 32
 # Faces of the synchronizing complex are enumerated only for small cryptic orders and side machines.
 _MAX_FACE_ORDER, _MAX_FACE_STATES = 4, 30
 
@@ -70,9 +75,10 @@ class SimplexChainResult:
 
     ``side`` is ``"reverse"`` (the atoms are beliefs on the reverse causal states) or ``"forward"``.
     ``K[w, x, v] = Pr(X_0 = x, W_1 = v | W_0 = w)`` in the process's time and symbol order (``problem.symbols``),
-    ``atoms[w]`` is state ``w``'s belief on the side's causal states, and ``word_error`` is the largest error in a
-    word probability over a Tzeng basis of the joint (generator, ε-machine) space. ``log`` lists the improvements as
-    ``(event, entropy, states, seconds)``.
+    ``atoms[w]`` is state ``w``'s belief on the side's causal states, and ``word_error`` is a proved bound on the
+    largest error in the probability of a word of length at most 100 (:func:`~sofic.generators.word_bound.word_bound`)
+    when the generator and the ε-machine have at most 32 states together, and otherwise the largest error in a word
+    of a Tzeng basis of their joint space. ``log`` lists the improvements as ``(event, entropy, states, seconds)``.
     """
 
     side: str
@@ -381,7 +387,10 @@ def _process_matrices(problem: _GeneratorProblem) -> tuple[np.ndarray, np.ndarra
 
 
 def _word_error(problem: _GeneratorProblem, pi: np.ndarray, K: np.ndarray) -> float:
-    """Largest error in a word probability over a Tzeng basis of the joint (generator, ε-machine) space."""
+    """A bound on the largest error in the probability of a word of length at most 100: the bound of
+    :func:`~sofic.generators.word_bound.word_bound` at the span a breadth-first search keeps at rank tolerance 1e-9,
+    when the words of a Tzeng basis of the joint (generator, ε-machine) space agree to ``_EXACT``. Otherwise, or
+    when the joint space has more than ``_BOUND_STATES`` states, the largest error among those words."""
     p0, Tp = _process_matrices(problem)
     k = len(pi)
     mats = [
@@ -399,7 +408,9 @@ def _word_error(problem: _GeneratorProblem, pi: np.ndarray, K: np.ndarray) -> fl
         basis.append(r / np.linalg.norm(r))
         worst = max(worst, abs(v[:k].sum() - v[k:].sum()))
         queue.extend(v @ M for M in mats)
-    return float(worst)
+    if worst > _EXACT or k + len(p0) > _BOUND_STATES:
+        return float(worst)
+    return _automaton_bound(np.concatenate([pi, -p0]), dict(enumerate(mats)), rank_tols=(1e-9,), words=0)(100)
 
 
 def _exact_generator(
