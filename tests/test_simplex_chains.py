@@ -120,6 +120,31 @@ def test_every_closed_class_of_the_full_vertex_chain_generates():
             assert sc._word_error(problem, g_pi, K) < 1e-12
 
 
+def test_a_detour_the_tzeng_basis_misses_is_rejected():
+    """The process's own presentation with a hidden copy of state 2, entered with weight 1e-9 from state 1 on a 0,
+    that emits 1 in place of 0 half the time. The words of a Tzeng basis agree to 2e-11 and no word of length at most
+    8 is off by 1e-10, but the laws of words of length 8 differ by 2.7e-10 in total."""
+    problem = _problem()
+    p0, Tp = sc._process_matrices(problem)
+    n, eta = len(p0), 1e-9
+    K = np.zeros((n + 1, 2, n + 1))
+    K[:n, :, :n] = Tp.transpose(1, 0, 2)
+    K[1, 0, n], K[1, 0, 2] = eta * Tp[0][1, 2], (1 - eta) * Tp[0][1, 2]
+    moved = 0.5 * Tp[0][2] / Tp[0][2].sum()
+    K[n, 0, :n], K[n, 1, :n] = Tp[0][2] - moved, Tp[1][2] + moved
+    w, V = np.linalg.eig(K.sum(axis=1).T)
+    pi = np.real(V[:, np.argmin(abs(w - 1))])
+    pi /= pi.sum()
+
+    layers = [[(pi, p0)]]
+    for _ in range(8):
+        layers.append([(a @ K[:, x, :], b @ Tp[x]) for a, b in layers[-1] for x in range(2)])
+    errors = [[abs(a.sum() - b.sum()) for a, b in layer] for layer in layers]
+    assert max(max(e) for e in errors) < 1e-10
+    assert sum(errors[-1]) > 2e-10
+    assert sc._word_error(problem, pi, K) > sc._EXACT
+
+
 def test_the_chamber_gradient_matches_finite_differences():
     rng = np.random.default_rng(3)
     for side in _sides().values():

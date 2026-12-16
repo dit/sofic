@@ -286,7 +286,8 @@ order :cite:`Strassen1965`. Writing every updated belief of a finite pool of ato
 pool gives a chain whose closed classes are exact generators. The state entropy is concave on the polytope of those
 representations, so the search alternates linear programming over the representations with gradient steps on the
 atoms; forward-sufficient generators are the mirror image on :math:`\Delta(S^+)`. Each side starts from its own
-ε-machine, every iterate passes a word check over a Tzeng basis :cite:`Tzeng1992`, and at cryptic orders up to 4 the
+ε-machine, every iterate passes a word check over a Tzeng basis :cite:`Tzeng1992` and then, when it and the ε-machine
+have at most 32 states together, the word bound below at length 100, and at cryptic orders up to 4 the
 atoms are kept on the faces of the synchronizing complex. The construction and the search are not from the
 literature. The pipeline runs the search right after the exact path and the theorem case's generator coverage
 bound, before the lookahead generator and the searches seeded by the exact-common-information optima
@@ -318,6 +319,29 @@ tolerances and the leading singular subspaces of the vectors of the shortest wor
 of rounding, growing like :math:`2 n \delta`. A numerical generator that agrees with the source only to a tolerance
 gets about that tolerance divided by the smallest singular value of the word vectors along the span, since the bound
 charges the worst direction of the span at full weight.
+
+The bound is also weighted along a basis :math:`b_1, \ldots, b_r` of the span (rows of :math:`V`). Writing the part
+of each word vector in the span as :math:`a_w = \sum_i c_{w,i} b_i`, it tracks a bound :math:`\mu_t(i)` on the mass
+:math:`\sum_{|w| = t} |c_{w,i}|` that the words of length :math:`t` put on each direction:
+
+.. math::
+
+   E_{t+1} \le \rho E_t + \sum_i \kappa_i \mu_t(i), \qquad
+   \mu_{t+1}(i) \le \min\Bigl(\sum_j \Gamma_{ji} \mu_t(j), \, \sum_j m_{t+1}(j) |h_{ji}| + g_i E_{t+1}\Bigr),
+
+and the deviation at length :math:`n` is at most :math:`\sum_i \mu_n(i) |(V \mathbb{1})_i| + E_n`. Here
+:math:`\kappa_i = \sum_x \|b_i N_x (I - P)\|_1` is the leak of direction :math:`i`, :math:`h = V^\top (V
+V^\top)^{-1}`, :math:`\Gamma_{ji} = \sum_x |(V N_x h)_{ji}|`, :math:`g_i = \max_j |h_{ji}|` and :math:`m_t =
+|v_\varnothing| (\sum_x |N_x|)^t` (proof in the module docstring). A direction that the words barely reach can leak
+quickly and still cost little. The constants are exact and rounded up, and the recursion runs in floating point with
+each step inflated by a bound on its rounding error. Each span is tried in three bases (as found, and turned to the
+singular directions of the word vectors on it and of its leak), and at each length the lesser of the two bounds is
+kept, made nondecreasing in :math:`n`. On fourteen polished generators of binary 3-state processes whose words agree
+to about :math:`10^{-12}`, the bound at length 17 is within 10 times the actual deviation on ten and within 36 times
+on all, against 33 to 1228 times for the unweighted bound alone. The simplex-chain search applies the bound, at the
+span its breadth-first search keeps at tolerance :math:`10^{-9}`, to every iterate that passes its Tzeng check: a
+hidden detour of weight :math:`10^{-9}` that the Tzeng check passes at :math:`2 \times 10^{-11}`, while the laws of
+words of length 8 differ by :math:`2.7 \times 10^{-10}`, gets :math:`2.0 \times 10^{-8}` and is rejected.
 
 Wyner and functional generators
 -------------------------------
@@ -696,6 +720,8 @@ Coupled generators and bounds
    :members: certified, gap, g_optima_generate
 .. autofunction:: sofic.generators.word_bound.word_bound
 .. autoclass:: sofic.generators.word_bound.WordBound
+.. autoclass:: sofic.generators.word_bound.Directions
+   :members: trajectory
 .. autofunction:: sofic.generators.coverage_bound.coverage_entropy_lower
 .. autofunction:: sofic.generators.coverage_bound.mu1_optimize
 .. autofunction:: sofic.generators.coverage_bound.mu1_vertex

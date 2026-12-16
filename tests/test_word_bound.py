@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import numpy as np
 from hypothesis import given, settings
 from hypothesis import strategies as st
@@ -11,7 +13,7 @@ from sofic.generators.generative_search import generative_model
 from sofic.generators.matrices import start_vector, symbol_matrices
 from sofic.generators.mealy import MealyHMM
 from sofic.generators.minimal_generative_model import _difference_automaton, _equivalence_error
-from sofic.generators.word_bound import word_bound
+from sofic.generators.word_bound import _bases, _directions, _singular_spans, _span_bound, _word_rows, word_bound
 
 
 def _hmm(initial, transitions, alphabet=("0", "1")):
@@ -70,6 +72,49 @@ def _random_hmm(rng, k, symbols=("0", "1")):
     return hmm
 
 
+def _coupled_cone_point():
+    """A 6-state generator from the coupled cone of a 3-state process, and the process's ε-machine. The words of a
+    Tzeng basis agree to 1.1e-12, while a word of length 6 is off by 9.7e-9."""
+    pi = (
+        4.1865127436850657e-05,
+        4.1865127436841475e-05,
+        0.9920966998443109,
+        0.0028518939004296045,
+        0.004931652836983705,
+        3.602316340200235e-05,
+    )
+    model = _hmm(
+        dict(enumerate(pi)),
+        [
+            (0, 1, "0", 1.0),
+            (1, 0, "0", 0.13721565283138676),
+            (1, 3, "0", 0.8627843471686133),
+            (2, 0, "0", 9.818926194829918e-08),
+            (2, 2, "0", 0.014852755399208956),
+            (2, 3, "0", 0.0022459962995205643),
+            (2, 4, "0", 0.002096326836769526),
+            (3, 4, "0", 1.0),
+            (4, 2, "0", 0.8808659436118497),
+            (4, 3, "0", 0.11913405638815032),
+            (5, 0, "0", 1.0),
+            (2, 2, "1", 0.980768513141955),
+            (2, 5, "1", 3.631013328405049e-05),
+        ],
+    )
+    machine = _hmm(
+        {0: 0.9730532283616027, 1: 0.021686874159820298, 2: 0.005259897478577032},
+        [
+            (0, 1, "0", 0.019231486858733167),
+            (1, 2, "0", 0.242538294814388),
+            (2, 1, "0", 0.565336833626026),
+            (0, 0, "1", 0.9807685131412668),
+            (1, 0, "1", 0.7574617051856121),
+            (2, 0, "1", 0.43466316637397406),
+        ],
+    )
+    return model, machine
+
+
 def _split(hmm, share):
     """The same process, with state 0 split into two copies that share its incoming mass."""
     mealy = hmm.to_mealy()
@@ -123,6 +168,16 @@ def test_a_deviation_the_search_prunes_is_bounded() -> None:
     assert bound(100) > 1e-8
 
 
+def test_a_deviation_beyond_a_tzeng_basis_is_bounded_closely() -> None:
+    model, machine = _coupled_cone_point()
+    assert _equivalence_error(model, machine) < 1e-11
+    bound = word_bound(model, machine)
+    for n in (6, 17):
+        assert _l1(model, machine, n) <= bound(n) <= 10 * _l1(model, machine, n)
+    assert replace(bound, directions=None)(17) > 100 * bound(17)  # charging every direction at the worst rate
+    assert bound(100) > 1e-6
+
+
 def test_the_search_reports_the_bound() -> None:
     result = generative_model(golden_mean(0.5), hmm_search=False, rng=np.random.default_rng(0))
     assert result.word_bound is not None and result.word_bound(100) <= 1e-10
@@ -137,6 +192,35 @@ def test_bound_holds_for_random_pairs(seed) -> None:
     bound = word_bound(model, reference)
     for n in range(6):
         assert bound(n) >= _l1(model, reference, n) - 1e-12
+
+
+@settings(max_examples=30, deadline=None)
+@given(st.integers(0, 2**31 - 1), st.floats(1e-9, 1e-3))
+def test_the_weighted_bound_holds_in_every_basis(seed, eta) -> None:
+    rng = np.random.default_rng(seed)
+    for model, reference in (
+        tuple(_random_hmm(rng, int(rng.integers(1, 4))) for _ in range(2)),
+        (_echo(eta), _coin()),
+    ):
+        start, blocks = _difference_automaton(model, reference)
+        rows = _word_rows(start, blocks, 256)
+        direct = np.array([_l1(model, reference, n) for n in range(7)])
+        for span, basis in _singular_spans(rows, len(start)).items():
+            growth = _span_bound(start, blocks, basis, span).growth
+            for name, b in _bases(blocks, np.asarray(basis), rows).items():
+                directions = _directions(start, blocks, b, name)
+                assert directions is not None
+                assert (directions.trajectory(6, growth) >= direct - 1e-15).all()
+
+
+@settings(max_examples=30, deadline=None)
+@given(st.integers(0, 2**31 - 1), st.floats(1e-9, 1e-3))
+def test_the_bound_is_nondecreasing(seed, eta) -> None:
+    rng = np.random.default_rng(seed)
+    for model, reference in ((_random_hmm(rng, 3), _random_hmm(rng, 2)), (_echo(eta), _coin())):
+        bound = word_bound(model, reference)
+        values = [bound(n) for n in range(40)]
+        assert values == sorted(values)
 
 
 @settings(max_examples=30, deadline=None)
