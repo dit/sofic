@@ -962,7 +962,9 @@ def _equivalence_error(model: Any, reference: Any, *, rank_tol: float = 1e-7) ->
 
 
 def _difference_automaton(model: Any, reference: Any) -> tuple[np.ndarray, dict[Hashable, np.ndarray]]:
-    """Start vector ``[s1, -s2]`` and block-diagonal symbol matrices of two HMMs' difference automaton."""
+    """Start vector ``[s1, -s2]`` and block-diagonal symbol matrices of two HMMs' difference automaton, keyed in
+    ``repr``-sorted order: the span search visits words in that order, so its span does not follow
+    ``PYTHONHASHSEED``."""
     from sofic.generators.matrices import start_vector, symbol_matrices
 
     m1, m2 = model.to_mealy(), reference.to_mealy()
@@ -971,7 +973,7 @@ def _difference_automaton(model: Any, reference: Any) -> tuple[np.ndarray, dict[
     s2 = np.asarray(start_vector(m2, None), dtype=float)
     n1, n2 = len(s1), len(s2)
     blocks = {}
-    for x in set(A) | set(B):
+    for x in sorted(set(A) | set(B), key=repr):
         M = np.zeros((n1 + n2, n1 + n2))
         if x in A:
             M[:n1, :n1] = np.asarray(A[x], dtype=float)
