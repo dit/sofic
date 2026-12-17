@@ -238,6 +238,19 @@ def test_the_search_keeps_its_time_on_a_large_side():
     assert time.monotonic() - start < 20.0
 
 
+@pytest.mark.filterwarnings("ignore:the reverse ε-machine of this process is infinite:RuntimeWarning")
+def test_the_returned_generator_gets_the_word_bound_past_the_search_size():
+    """The reverse ε-machine, a finite approximation, and the process have 55 states together, past the size up to
+    which the search checks its iterates with the word bound. Its Tzeng words agree to rounding, but with python-flint
+    the returned generator reports the bound, which is above ``_EXACT``."""
+    pytest.importorskip("flint")
+    problem = _infinite_reverse_problem()
+    (result,) = sc.simplex_chain_search(problem, sides=("reverse",), seconds=0.0, restarts=0)
+    assert sc._BOUND_STATES < len(result.pi) + len(problem.p_plus) <= sc._BOUND_STATES_FLINT
+    assert sc._word_error(problem, result.pi, result.K) <= sc._EXACT
+    assert result.word_error == sc._word_error(problem, result.pi, result.K, sc._BOUND_STATES_FLINT) > sc._EXACT
+
+
 def test_the_pipeline_offers_the_simplex_chain_generators():
     bidir = _problem().bidir
     kwargs = {"stages": ("machines", "chains"), "coverage": "off", "generator_heaviest_term": False}

@@ -334,14 +334,38 @@ and the deviation at length :math:`n` is at most :math:`\sum_i \mu_n(i) |(V \mat
 V^\top)^{-1}`, :math:`\Gamma_{ji} = \sum_x |(V N_x h)_{ji}|`, :math:`g_i = \max_j |h_{ji}|` and :math:`m_t =
 |v_\varnothing| (\sum_x |N_x|)^t` (proof in the module docstring). A direction that the words barely reach can leak
 quickly and still cost little. The constants are exact and rounded up, and the recursion runs in floating point with
-each step inflated by a bound on its rounding error. Each span is tried in three bases (as found, and turned to the
-singular directions of the word vectors on it and of its leak), and at each length the lesser of the two bounds is
-kept, made nondecreasing in :math:`n`. On fourteen polished generators of binary 3-state processes whose words agree
-to about :math:`10^{-12}`, the bound at length 17 is within 10 times the actual deviation on ten and within 36 times
-on all, against 33 to 1228 times for the unweighted bound alone. The simplex-chain search applies the bound, at the
-span its breadth-first search keeps at tolerance :math:`10^{-9}`, to every iterate that passes its Tzeng check: a
-hidden detour of weight :math:`10^{-9}` that the Tzeng check passes at :math:`2 \times 10^{-11}`, while the laws of
-words of length 8 differ by :math:`2.7 \times 10^{-10}`, gets :math:`2.0 \times 10^{-8}` and is rejected.
+each step inflated by a bound on its rounding error.
+
+The split need not be made after every symbol. Projecting only every :math:`\ell` symbols, the same recursion holds
+over a block of :math:`l \le \ell` symbols with :math:`\rho^l`, :math:`\kappa^{(l)}_i = \sum_{|u| = l} \|b_i N_u (I -
+P)\|_1` and :math:`\Gamma^{(l)}_{ji} = \sum_{|u| = l} |(V N_u h)_{ji}|`, the constants of the automaton's
+:math:`l`-th power, whose symbols are the words of length :math:`l` (as in a higher power shift
+:cite:`LindMarcus1995`). Much of what one symbol leaks out of the span, the symbols after it carry back in: the
+recursion per symbol charges every leak at full weight, a block only what is still outside the span at its end. The
+bound projects every 8 symbols on a binary alphabet and every 5 on a ternary one (the longest stride up to 8 with at
+most 256 words of that length, or ``stride=``), and ends with a shorter block at lengths that are not a multiple of
+the stride. The strided recursion is not from the literature. Each span is tried in five bases: as found, turned to
+the singular directions of the word vectors on it, of its leak over one symbol and over a stride, and to the
+eigenvectors of :math:`\sum_x V N_x h`, in which the propagation summed over the symbols is diagonal. Every basis is
+first weighed with its constants in floating point; the best at lengths 1, 2, 4, …, 64 and 100 get the exact
+constants, and at each length the least of their bounds and the unweighted bound is kept, made nondecreasing in
+:math:`n`. On fourteen polished generators of binary 3-state processes whose words agree to about
+:math:`10^{-12}`, the bound at length 17 is within 3.4 times the actual deviation on all, against 2.6 to 36 times
+when projecting after every symbol in three bases and 33 to 1228 times for the unweighted bound alone.
+
+The exact arithmetic runs in FLINT :cite:`Hart2010` when python-flint is installed (``pip install "sofic[exact]"``),
+which eliminates fraction-free up to dimension 15 and solves modulo many primes beyond, and otherwise on Python's
+integers with Bareiss's fraction-free elimination :cite:`Bareiss1968`; both give the same rationals. The projector
+onto a 64-dimensional span takes 0.8 s with FLINT and 16 s with Bareiss's elimination, and
+:func:`~sofic.generators.word_bound.word_bound` on a pair of random hidden Markov models with 33 states together
+takes 2.1 s with FLINT and 16 s without. The simplex-chain search applies the bound, at the span its breadth-first
+search keeps at tolerance :math:`10^{-9}` and projecting after every symbol, to every iterate that passes its Tzeng
+check when it and the ε-machine have at most 32 states together: a hidden detour of weight :math:`10^{-9}` that the
+Tzeng check passes at :math:`2 \times 10^{-11}`, while the laws of words of length 8 differ by
+:math:`2.7 \times 10^{-10}`, gets :math:`2.0 \times 10^{-8}` and is rejected. With python-flint, the generators it
+returns report the bound up to 64 states together, which would be too slow for every iterate: a 53-state finite
+approximation of an infinite reverse ε-machine passes the Tzeng check to rounding and reports
+:math:`6.9 \times 10^{-9}`.
 
 Wyner and functional generators
 -------------------------------

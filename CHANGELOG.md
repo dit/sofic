@@ -49,6 +49,29 @@ brute-force reference or a closed-form value and has a regression test.
   100, at the span its search keeps at `1e-9`, when the generator and the ε-machine have at most 32 states together;
   `SimplexChainResult.word_error` reports that bound. A hidden detour of weight `1e-9` passed the Tzeng check at
   `2e-11` while the laws of words of length 8 differed by `2.7e-10`; it now gets `2.0e-8` and is rejected.
+- `word_bound` projects onto the span only every `ℓ` symbols (`stride=`; by default the longest stride up to 8 with
+  at most 256 words, so 8 on a binary alphabet and 5 on a ternary one). The recursion holds over a block of `l ≤ ℓ`
+  symbols with `ρ^l` and the leaks and couplings of the automaton's `l`-th power, so what one symbol leaks out of the
+  span and the next carry back in is no longer charged at every step (proof in the module docstring; the strided
+  recursion is not from the literature). Each span is tried in five bases, adding the singular directions of its leak
+  over a stride and the eigenvectors of `Σ_x V N_x h`; every basis is weighed first with floating-point constants,
+  and the best at lengths 1, 2, 4, …, 64 and 100 get exact constants (`WordBound.alternatives`).
+  `Directions.propagation` and `Directions.leak` hold one matrix and one vector per block length. On the fourteen
+  polished generators the bound at length 17 is within 3.4× the actual deviation on all (2.6× to 36× before), and
+  at length 100 it is 1.1× to 11.8× lower. The 6-state generator above gets `4.3e-8` at length 6, its actual
+  deviation to six digits, and `2.8e-6` at length 100 (`2.6e-7` and `8.0e-6` before).
+- `word_bound`'s exact arithmetic runs in FLINT through python-flint when it is installed (new optional extra
+  `sofic[exact]`, part of `test`); the fraction-free (Bareiss) elimination on Python integers stays as the fallback,
+  and a test checks that both give the same rationals. The projector onto a 64-dimensional span takes 0.8 s
+  instead of 16 s. With exact constants only for the best bases, `word_bound` on a random pair with 33 joint states
+  takes 2.1 s with python-flint and 16 s without (49 s before). `simplex_chain_search` still checks every iterate
+  with the word bound up to 32 joint states, now projecting after every symbol at the span its search keeps (0.07 s
+  at 33 joint states with python-flint, 0.45 s before). With python-flint, the generators it returns report the
+  bound up to 64 joint states: a 53-state finite approximation of an infinite reverse ε-machine passes the Tzeng
+  check to rounding and reports `6.9e-9`. Checking every iterate that far made a 2 s search on it take 19 s.
+- The difference automaton keys its symbols in `repr`-sorted order. They came from a set, whose order follows
+  `PYTHONHASHSEED`, and the span search, `_equivalence_error` and `word_bound` followed it: a split presentation of
+  a ternary process got `4.5e-14`, `5.0e-14` or `5.4e-14` at length 100 depending on the seed.
 
 ### Strassen bound on one-sided generators
 
