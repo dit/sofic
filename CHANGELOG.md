@@ -64,9 +64,11 @@ brute-force reference or a closed-form value and has a regression test.
   `sofic[exact]`, part of `test`); the fraction-free (Bareiss) elimination on Python integers stays as the fallback,
   and a test checks that both give the same rationals. The projector onto a 64-dimensional span takes 0.8 s
   instead of 16 s. With exact constants only for the best bases, `word_bound` on a random pair with 33 joint states
-  takes 2.1 s with python-flint and 16 s without (49 s before). `simplex_chain_search` applies the word bound up to
-  64 joint states with python-flint (32 without), projecting after every symbol at the span its search keeps: 0.65 s
-  at 65 states, against 0.45 s at 33 before.
+  takes 2.1 s with python-flint and 16 s without (49 s before). `simplex_chain_search` still checks every iterate
+  with the word bound up to 32 joint states, now projecting after every symbol at the span its search keeps (0.07 s
+  at 33 joint states with python-flint, 0.45 s before). With python-flint, the generators it returns report the
+  bound up to 64 joint states: a 53-state finite approximation of an infinite reverse ε-machine passes the Tzeng
+  check to rounding and reports `6.9e-9`. Checking every iterate that far made a 2 s search on it take 19 s.
 - The difference automaton keys its symbols in `repr`-sorted order. They came from a set, whose order follows
   `PYTHONHASHSEED`, and the span search, `_equivalence_error` and `word_bound` followed it: a split presentation of
   a ternary process got `4.5e-14`, `5.0e-14` or `5.4e-14` at length 100 depending on the seed.
