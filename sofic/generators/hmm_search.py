@@ -29,6 +29,8 @@ __all__ = ["HMMSearchResult", "coupled_seed_from_hmm", "hmm_generator_search"]
 
 # Zero entries of a given start are raised to this before taking logits (log 0 is not a logit).
 _INITIAL_FLOOR = 1e-8
+# coupled_seed_from_hmm drops the product chain's entries of at most each of these in turn before taking its classes.
+_CLASS_THRESHOLDS = (1e-12, 1e-10, 1e-8, 1e-6, 1e-4)
 
 
 @dataclass(frozen=True)
@@ -222,12 +224,66 @@ def hmm_generator_search(
     return sorted(out, key=lambda r: r.entropy)
 
 
+def _class_rows(
+    E: Sequence[np.ndarray], T: Sequence[np.ndarray], p0: np.ndarray, pi: np.ndarray, length: int = 3
+) -> np.ndarray:
+    """Rows ``Pr(S | W = w)`` from the one closed class of the product chain of ``(S, W)`` that fits the process.
+
+    ``E[x][s, s']`` are the causal states' labeled transition probabilities (stationary law ``p0``) and ``T[x]`` the
+    generator's (stationary law ``pi``); the chain moves ``S`` along the edges of ``E`` that the generator's symbol
+    takes. Entries of at most ``t`` can join classes, so they are dropped for each ``t`` in ``_CLASS_THRESHOLDS``, and
+    of all the classes found the one whose stationary law best gives ``Pr(W) = pi``, ``Pr(S) = p0`` and
+    ``Pr(S = s, next word u) = p0(s) Pr(u | s)`` for the words ``u`` of length at most ``length`` is kept. With no
+    closed class (a generator that emits a word the causal states forbid) every strongly connected class is tried.
+    """
+    import networkx as nx
+
+    from sofic.generators.simplex_chains import _closed_classes, _stationary_on
+
+    n, k = len(p0), len(pi)
+    chain = np.asarray(sum(np.kron(np.asarray(Ex > 0, dtype=float), Tx) for Ex, Tx in zip(E, T, strict=True)))
+    gen, target = [], []
+    level = [(np.ones(k), np.ones(n))]
+    for _ in range(length):
+        level = [(Tx @ g, Ex @ f) for g, f in level for Ex, Tx in zip(E, T, strict=True)]
+        gen += [g for g, _ in level]
+        target += [p0 * f for _, f in level]
+    G, F = np.array(gen), np.array(target)
+    best, joint = np.inf, None
+    for t in _CLASS_THRESHOLDS:
+        kept = np.where(chain > t, chain, 0.0)
+        classes = _closed_classes(kept) or [
+            sorted(c) for c in nx.strongly_connected_components(nx.DiGraph(np.argwhere(kept > 0).tolist()))
+        ]
+        for cls in classes:
+            J = _stationary_on(kept, cls).reshape(n, k)
+            err = max(
+                float(np.abs(J.sum(axis=0) - pi).max()),
+                float(np.abs(J.sum(axis=1) - p0).max()),
+                float(np.abs(G @ J.T - F).max()),
+            )
+            if err < best:
+                best, joint = err, J
+    if joint is None:
+        joint = _stationary(chain).reshape(n, k)
+    return (joint / np.maximum(joint.sum(axis=0), 1e-300)).T
+
+
 def coupled_seed_from_hmm(problem: Any, matrices: tuple[np.ndarray, ...]) -> tuple[np.ndarray, ...]:
     """The coupled form ``(pi, Q, R, K)`` of an HMM generator relative to ``problem``'s causal states.
 
-    ``Q_w = Pr(S+_0 | W_0 = w)`` from the stationary law of the forward product chain (S+, W), ``R_w`` from the
-    reverse-time product chain (S-, W), ``K[w, x, w'] = T^{(x)}[w, w']``. States of zero stationary weight are
-    dropped.
+    ``matrices`` are the symbol matrices ``T^{(x)}`` in the order of ``problem.symbols``, and
+    ``K[w, x, w'] = T^{(x)}[w, w']``. ``Q_w = Pr(S+_0 | W_0 = w)`` comes from a stationary law of the forward product
+    chain of ``(S+, W)``, and ``R_w = Pr(S-_0 | W_0 = w)`` from the reverse-time product chain of ``(S-, W)``. States of
+    zero stationary weight are dropped.
+
+    When the causal states never synchronize exactly :cite:`Travers2010`, the generator can run beside a causal state
+    other than its own forever, so a product chain can have several closed classes, and every mixture of their laws is
+    stationary :cite:`KemenySnell1976`. The joint law of an irreducible generator with the causal states lies on one
+    class: the one whose law gives the generator's stationary law, the causal states' and the joint law of the causal
+    state with the next word, for words of length at most 3. Entries of at most ``1e-12`` to ``1e-4`` (a search's
+    floor values, a polish's leftovers) can join classes, so each of those thresholds is tried and the best fit over
+    all of them is kept. Choosing the class this way is not from the literature.
     """
     T = [np.asarray(M, float) for M in matrices]
     pi = _stationary(sum(T))
@@ -236,17 +292,11 @@ def coupled_seed_from_hmm(problem: Any, matrices: tuple[np.ndarray, ...]) -> tup
     rows = sum(T).sum(axis=1, keepdims=True)
     T = [M / rows for M in T]
     pi = _stationary(sum(T))
-    k = len(pi)
-    na, nb = problem.n_plus, problem.n_minus
-    Pf = np.zeros((na * k, na * k))
-    for a, x, a2 in zip(*np.nonzero(problem.F), strict=True):
-        Pf[a * k : (a + 1) * k, a2 * k : (a2 + 1) * k] += T[x]
-    J = _stationary(Pf).reshape(na, k)
-    Q = (J / np.maximum(J.sum(axis=0), 1e-300)).T
-    Pr = np.zeros((nb * k, nb * k))
-    for x, c, b in zip(*np.nonzero(problem.G), strict=True):
-        Pr[c * k : (c + 1) * k, b * k : (b + 1) * k] += (pi[:, None] * T[x] / np.maximum(pi[None, :], 1e-300)).T
-    J = _stationary(Pr).reshape(nb, k)
-    R = (J / np.maximum(J.sum(axis=0), 1e-300)).T
+    Pe = problem.Pe
+    E = [problem.F[:, x, :] * (Pe[:, x, :].sum(axis=1) / problem.p_plus)[:, None] for x in range(len(T))]
+    Er = [problem.G[x] * (Pe[:, x, :].sum(axis=0) / problem.p_minus)[:, None] for x in range(len(T))]
+    Tr = [(pi[:, None] * M / np.maximum(pi[None, :], 1e-300)).T for M in T]
+    Q = _class_rows(E, T, problem.p_plus, pi)
+    R = _class_rows(Er, Tr, problem.p_minus, pi)
     K = np.stack(T, axis=1)
     return pi, np.clip(Q, 0, None), np.clip(R, 0, None), K

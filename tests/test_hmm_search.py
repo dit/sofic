@@ -40,6 +40,34 @@ def _dataset_n3_t122_d2():
     return _forward(mats)
 
 
+# dataset processes: the probabilities of the symbol that swaps causal states 1 and 2, and that symbol
+_NEVER_SYNCHRONIZING = {
+    "n3-t077-d3": ((0.20840883803367796, 0.15897935246576514, 0.6670989406687506), 0),
+    "n3-t117-d2": ((0.2292852494606756, 0.20118019589639605, 0.6792232367160143), 1),
+    "n3-t117-d4": ((0.9438816200035495, 0.03727954097684263, 0.5742151760033238), 1),
+}
+
+
+def _never_synchronizing(name):
+    """One symbol fixes causal state 0 and swaps 1 and 2, the other sends 0 to 1 and both 1 and 2 to 0.
+
+    After any word an observer still has two candidate states, so the ε-machine never synchronizes exactly. These
+    processes are reversible (every word is as likely as its reversal), so the ε-machine is also the reverse
+    ε-machine, which spares the slow reverse construction.
+    """
+    from sofic.generators.bidirectional_epsilon_machine import BidirectionalEpsilonMachine
+    from sofic.generators.coupled_generators import _GeneratorProblem
+
+    (a, b, c), swap = _NEVER_SYNCHRONIZING[name]
+    forward = _forward(
+        {
+            swap: np.array([[a, 0, 0], [0, 0, b], [0, c, 0]]),
+            1 - swap: np.array([[0, 1 - a, 0], [1 - b, 0, 0], [1 - c, 0, 0]]),
+        }
+    )
+    return _GeneratorProblem(BidirectionalEpsilonMachine.from_pair(forward, forward))
+
+
 @settings(max_examples=10, deadline=None)
 @given(st.integers(0, 2**31 - 1), st.sampled_from([0.0, 1.0]))
 def test_objective_gradient_matches_finite_differences(seed, weight) -> None:
@@ -80,6 +108,25 @@ def test_search_returns_exact_generators() -> None:
         model = _model_from_kernel(problem, CoupledSearchResult(*seed, res.entropy, 0.0, "t"), 1e-12)
         assert _equivalence_error(model, forward) < 1e-6
         assert res.entropy >= excess - 1e-9  # every generator carries at least the excess entropy
+
+
+@pytest.mark.parametrize("name", sorted(_NEVER_SYNCHRONIZING))
+def test_coupled_seed_takes_the_class_of_the_joint_law(name) -> None:
+    from sofic.generators.generative_search import _wyner_information
+    from sofic.generators.simplex_chains import _closed_classes
+
+    problem = _never_synchronizing(name)
+    seeds = (problem.epsilon_seed(), problem.reverse_seed())
+    T = [seeds[0][3][:, x, :] for x in range(problem.n_sym)]
+    # the ε-machine beside itself: the diagonal class and a twin class of pairs of distinct states
+    assert len(_closed_classes(sum(np.kron(np.asarray(M > 0, dtype=float), M) for M in T))) == 2
+    for seed in seeds:
+        K = seed[3]
+        got = hs.coupled_seed_from_hmm(problem, tuple(K[:, x, :] for x in range(problem.n_sym)))
+        assert max(np.abs(a - b).max() for a, b in zip(got, seed, strict=True)) < 1e-9
+    # the ε-machine as a generator: I[S+ : S+, S-] = H[S+]
+    got = hs.coupled_seed_from_hmm(problem, tuple(T))
+    assert abs(_wyner_information(problem, got) - hs._entropy(problem.p_plus)) < 1e-9
 
 
 def test_initial_start_recovers_a_perturbed_generator() -> None:
