@@ -278,6 +278,20 @@ results through :func:`~sofic.generators.hmm_search.coupled_seed_from_hmm`. On t
 lowered seven open upper bounds, for example from :math:`C_\mu = 0.9037` to :math:`0.7956` with a 4-state
 generator that the belief-parameterized searches never reached.
 
+:func:`~sofic.generators.hmm_search.coupled_seed_from_hmm` takes a state's beliefs :math:`Q_w` and :math:`R_w`
+from the stationary law of the product chain of the generator's state with the forward (or reverse) causal
+state. When the causal states never synchronize exactly :cite:`Travers2010`, a generator can run beside a causal
+state other than its own forever, so that chain can have several closed classes, and every mixture of their laws
+is stationary :cite:`KemenySnell1976`. The joint law of an irreducible generator with the causal states lies on
+one class, and the function keeps the class whose law gives the generator's stationary law, the causal states'
+and the joint law of the causal state with the next word, for words of length up to 3. Entries of at most
+:math:`10^{-12}` to :math:`10^{-4}` (a search's floor values, a polish's leftovers) can join classes, so each of
+those thresholds is tried and the best fit over all of them is kept. Choosing the class this way is not from the
+literature. A least-squares stationary law of the whole chain can be any mixture: on dataset processes in which
+one symbol swaps two causal states and the other maps all three onto two, it gave the ε-machine, offered as a
+generator, beliefs off by up to 0.67, a coupled residual that dropped it from the candidates and a Wyner
+information of 0 instead of :math:`C_\mu`.
+
 Both searches are local in the generator's parameters. :func:`~sofic.generators.simplex_chains.simplex_chain_search`
 instead constructs *one-sided* generators exactly. A generator is reverse-sufficient when the future of each state
 :math:`w` is the mixture of the reverse causal states' futures weighted by its belief :math:`R_w` on :math:`S^-`. It

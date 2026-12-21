@@ -5,6 +5,23 @@
 A second correctness review: every fix below was reproduced against a
 brute-force reference or a closed-form value and has a regression test.
 
+### Coupled seeds of HMM generators
+
+- `coupled_seed_from_hmm` took `Pr(S+ | W = w)` and `Pr(S- | W = w)` from whatever stationary law a least-squares
+  solve gave for the product chain of the generator's state with the causal states. When the ε-machine never
+  synchronizes exactly, a generator can run beside a causal state other than its own forever, so that chain has more
+  than one closed class, and the solve returned a mixture of their laws. On the dataset processes `n3-t077-d3`,
+  `n3-t117-d2` and `n3-t117-d4` (one symbol swaps two causal states, the other maps all three onto two) the ε-machine
+  itself, offered as a generator (it is what the simplex-chain search returns there), got beliefs off by 0.53 to 0.67,
+  a coupled residual of 0.19 to 0.79, so `generative_model` dropped it from the candidates (threshold `1e-7`), and a
+  Wyner information `I[W : S+, S-]` of 0 instead of `C_mu`. The function now takes the law of one closed class: the
+  entries of at most `1e-12`, `1e-10`, ..., `1e-4` are dropped in turn (a search's floor values and a polish's
+  leftovers can join classes), and the class whose law best gives the generator's stationary law, the causal states'
+  and the joint law of the causal state with the next word up to length 3 is kept. It recovers the ε-machine's and
+  the reverse ε-machine's coupled forms on those three processes to `1e-9` (residuals near `1e-16`), and their Wyner
+  information `C_mu`. The candidates it builds are the simplex chains', the lookahead generator's, the belief-free HMM
+  search's and the polished global-bound solutions'; their state entropies were never affected.
+
 ### Bidirectional state pairing
 
 - `BidirectionalEpsilonMachine.from_forward` (and `to_bidirectional()`) no longer pairs forward and reverse causal
