@@ -106,6 +106,82 @@ Canonical forms and minimization
 .. autofunction:: wheeler_isomorphic
 .. autofunction:: wheeler_state_index
 
+Constructing a minimum Wheeler DFA from a DFA
+=============================================
+
+.. py:currentmodule:: sofic.automata.wheeler_construction
+
+:func:`minimum_wheeler_dfa` accepts an ordinary DFA, not necessarily a Wheeler
+presentation, and constructs the minimum partial Wheeler DFA of its language
+using the state-copying construction of :cite:`Becker2026Wheeler`. Minimum is
+among partial Wheeler DFAs with a unique initial state that is a **source**
+(no incoming edges), following that paper. The existing graph-level Wheeler
+predicate does not require an initial source. For example, a single accepting
+unary self-loop is Wheeler under the graph predicate, but this constructor
+returns two states: an accepting source and an accepting loop state. It trims
+unreachable and dead states and minimizes the input before constructing the
+ordered spanning tree and inserting the remaining transitions. The original
+DFA is not modified.
+
+This is different from :func:`~sofic.automata.wheeler.minimize_wheeler`, which
+requires an already Wheeler DFA. It also differs from the bounded higher-block
+search used for symbolic shifts: the new constructor uses finite-word language
+semantics with a distinguished initial state.
+
+.. code-block:: python
+
+   from sofic.automata import minimum_wheeler_dfa
+
+   # dfa may be a non-Wheeler presentation of a Wheeler language.
+   wd = minimum_wheeler_dfa(dfa, max_states=5_000, max_steps=100_000)
+
+The implementation follows the paper's construction but uses explicit lists,
+scans and transition dictionaries, not its dynamic indexing data structures.
+It does **not** claim the paper's output-sensitive time bound. Output size can
+be exponential, and a non-Wheeler language can make the construction continue
+indefinitely. Input, intermediate-size and iteration budgets therefore raise
+:class:`WheelerConstructionLimitError`; this means **undecided**, not that the
+language is non-Wheeler. No complete language-level Wheeler recognizer is
+provided by this constructor.
+
+.. autofunction:: minimum_wheeler_dfa
+.. autoexception:: WheelerConstructionLimitError
+
+Wheeler bisimulation quotients
+==============================
+
+.. py:currentmodule:: sofic.automata.wheeler_bisimulation
+
+:func:`wheeler_bisimulation` computes the maximum convex forward-bisimulation
+partition for a fixed Wheeler order, and :func:`minimize_wheeler_bisimulation`
+builds its quotient :cite:`Cotumaccio2026Bisimulations`. Finality is preserved;
+within a block, transitions on every label reach the same set of quotient
+blocks. Blocks must be intervals of the supplied order. This is **not** a
+smallest language-equivalent NFA search.
+
+.. important::
+
+   The cited paper uses a broader Wheeler convention than the existing
+   :mod:`sofic.automata.wheeler` graph routines: its edge axioms compare
+   **distinct targets**, allowing multiple incoming labels at one state.
+   It also permits merging the initial state with other states. Consequently,
+   the quotient can fail the existing :func:`~sofic.automata.wheeler.is_wheeler`
+   check while satisfying the paper's axioms. These routines deliberately
+   preserve that distinction rather than silently changing existing APIs.
+
+An explicit ``order=`` avoids searching for an order. On trimmed single-start
+inputs, the partition uses the paper's boundary-propagation algorithm; other
+inputs use stable convex refinement. Order validation currently costs
+quadratic time in the number of edges, so the complete API does not claim a
+linear-time bound. Different orders can produce different quotients. The paper
+assumes one least initial state;
+multiple or absent initial states are supported as a language-preserving
+extension, not as an application of that single-start theorem. See the
+function documentation for validation costs and order-search limits.
+
+.. autofunction:: wheeler_bisimulation
+.. autofunction:: minimize_wheeler_bisimulation
+
 Burrows-Wheeler index
 =====================
 
