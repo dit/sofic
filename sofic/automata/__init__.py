@@ -117,6 +117,8 @@ from sofic.automata.wheeler import (
     wheeler_order,
     wheeler_state_index,
 )
+from sofic.automata.wheeler_bisimulation import minimize_wheeler_bisimulation, wheeler_bisimulation
+from sofic.automata.wheeler_construction import WheelerConstructionLimitError, minimum_wheeler_dfa
 from sofic.automata.wheeler_index import WheelerIndex, wheeler_index
 from sofic.automata.xor import XorAutomaton
 
@@ -167,6 +169,7 @@ __all__ = [
     "UnifilarAutomaton",
     "UniversalAutomaton",
     "WeightedFiniteStateTransducer",
+    "WheelerConstructionLimitError",
     "WheelerError",
     "WheelerIndex",
     "WheelerOrder",
@@ -215,6 +218,8 @@ __all__ = [
     "maximum_colex_relation",
     "minimize",
     "minimize_wheeler",
+    "minimize_wheeler_bisimulation",
+    "minimum_wheeler_dfa",
     "icdfa_next_flags",
     "next_icdfa_empty_string",
     "parse_regex",
@@ -230,6 +235,7 @@ __all__ = [
     "unrank_idfa_string",
     "validate_idfa_string",
     "validate_icdfa_empty_string",
+    "wheeler_bisimulation",
     "wheeler_canonical_form",
     "wheeler_index",
     "wheeler_isomorphic",

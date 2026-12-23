@@ -2,6 +2,18 @@
 
 ## Unreleased (0.4.0)
 
+### Wheeler construction and bisimulation
+
+- `sofic.automata.minimum_wheeler_dfa` constructs a minimum partial Wheeler DFA
+  from an ordinary DFA using Becker et al. (2026), with optional order witness
+  and explicit resource budgets. Budget exhaustion leaves existence undecided;
+  the explicit-list implementation does not claim the paper's runtime bound.
+- `wheeler_bisimulation` and `minimize_wheeler_bisimulation` implement
+  Cotumaccio's (2026) ordered NFA quotient, using boundary propagation on the
+  paper's trimmed single-start inputs and convex refinement otherwise. The
+  paper's broader, distinct-target Wheeler convention is documented separately
+  from the existing input-consistent graph convention.
+
 A second correctness review: every fix below was reproduced against a
 brute-force reference or a closed-form value and has a regression test.
 
