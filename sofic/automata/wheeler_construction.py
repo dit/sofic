@@ -32,7 +32,13 @@ def minimum_wheeler_dfa(
     max_steps: int = 100000,
     return_order: bool = False,
 ) -> DFA | tuple[DFA, WheelerOrder]:
-    """Return the minimum partial Wheeler DFA recognizing the same language.
+    """Return the minimum source-initial partial Wheeler DFA of the language.
+
+    Minimum is among Wheeler DFAs whose unique initial state has no incoming
+    edges, as in the paper. The repository's general graph Wheeler predicate
+    does not impose that condition: for example, a one-state accepting unary
+    loop is Wheeler as a graph, but this constructor returns a source and a
+    separate loop state for the same language.
 
     Symbols are ordered by ``symbol_key`` (``repr`` by default); distinct
     symbols must have distinct, mutually comparable keys. Output states are

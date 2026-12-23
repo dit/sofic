@@ -113,7 +113,12 @@ Constructing a minimum Wheeler DFA from a DFA
 
 :func:`minimum_wheeler_dfa` accepts an ordinary DFA, not necessarily a Wheeler
 presentation, and constructs the minimum partial Wheeler DFA of its language
-using the state-copying construction of :cite:`Becker2026Wheeler`. It trims
+using the state-copying construction of :cite:`Becker2026Wheeler`. Minimum is
+among partial Wheeler DFAs with a unique initial state that is a **source**
+(no incoming edges), following that paper. The existing graph-level Wheeler
+predicate does not require an initial source. For example, a single accepting
+unary self-loop is Wheeler under the graph predicate, but this constructor
+returns two states: an accepting source and an accepting loop state. It trims
 unreachable and dead states and minimizes the input before constructing the
 ordered spanning tree and inserting the remaining transitions. The original
 DFA is not modified.

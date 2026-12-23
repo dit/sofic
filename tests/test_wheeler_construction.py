@@ -60,6 +60,16 @@ def assert_strong_wheeler(dfa, order, key=repr):
                 assert rank[v] <= rank[y]
 
 
+def test_unary_loop_minimum_uses_the_papers_initial_source_convention():
+    dfa = machine([0], [0], [0], [(0, "a", 0)], alphabet=("a",))
+    assert is_wheeler(dfa)
+    result, order = minimum_wheeler_dfa(dfa, return_order=True)
+    assert same_language(dfa, result)
+    assert_strong_wheeler(result, order)
+    assert len(list(result.states())) == 2
+    assert all(t.target not in result.initial_states for t in result.transitions())
+
+
 def test_full_language_requires_splitting_initial_and_incoming_labels():
     dfa = machine([0], [0], [0], [(0, "a", 0), (0, "b", 0)])
     result, order = minimum_wheeler_dfa(dfa, return_order=True)
