@@ -55,6 +55,15 @@ true 2 states.
 A structure that persists over a range of settings is better supported than one
 that appears at a single setting.
 
+Conditional inverse stability
+=============================
+
+When comparing two known models, :doc:`reconstruction_stability` evaluates
+explicit regularity-based graph and parameter bounds :cite:`Wieczynski2026`,
+and :doc:`machine_distance` measures stationary-edge TV up to state relabeling.
+These are not confidence certificates for the unknown source of a dataset;
+bootstrap fit and topology stability do not establish their assumptions.
+
 API
 ===
 

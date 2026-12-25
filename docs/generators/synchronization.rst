@@ -72,6 +72,14 @@ processes) and never exceeds :math:`R`.
    In [7]: eps.is_exactly_synchronizable(), eps.is_definite()
    Out[7]: (True, True)
 
+Quantitative synchronization
+============================
+
+For shortest words to **each** target, predictive separation, and finite-history
+state-classification error with exponential bounds :cite:`Wieczynski2026`, see
+:doc:`synchronization_diagnostics`. Unlike the predicates above, those routines
+use positive transition probabilities and an explicitly stationary law.
+
 API
 ===
 

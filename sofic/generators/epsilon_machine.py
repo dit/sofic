@@ -17,6 +17,7 @@ if TYPE_CHECKING:
         MinimalGenerativeModel,
         WynerGenerativeModel,
     )
+    from sofic.generators.synchronization_diagnostics import PredictiveSeparation, SynchronizationError
 
 
 class EpsilonMachine(MealyHMM):
@@ -559,6 +560,45 @@ class EpsilonMachine(MealyHMM):
         from sofic.generators.synchronization import graph_from_epsilon_machine, shortest_synchronizing_word_from_graph
 
         return shortest_synchronizing_word_from_graph(graph_from_epsilon_machine(self))
+
+    def synchronizing_words(self, *, max_subsets: int = 100_000) -> dict[Hashable, tuple[Any, ...] | None]:
+        """Shortest word to each target, or None :cite:`Wieczynski2026`, Section 3.1.
+
+        Unlike :meth:`synchronizing_word`, this reports every target. Positive
+        support only; exceeding ``max_subsets`` raises rather than truncates.
+        """
+        from sofic.generators.synchronization_diagnostics import synchronizing_words
+
+        return synchronizing_words(self, max_subsets=max_subsets)
+
+    def target_synchronization_radius(self, *, max_subsets: int = 100_000) -> int | float:
+        """Maximum shortest target-word length :cite:`Wieczynski2026`, Section 3.1.
+
+        See :func:`~sofic.generators.synchronization_diagnostics.target_synchronization_radius`.
+        This is not the reset threshold; nonexact models return infinity.
+        """
+        from sofic.generators.synchronization_diagnostics import target_synchronization_radius
+
+        return target_synchronization_radius(self, max_subsets=max_subsets)
+
+    def predictive_separation(self, horizon: int, *, max_words: int = 1_000_000) -> PredictiveSeparation:
+        """Minimum state-pair future-TV margin :cite:`Wieczynski2026`.
+
+        See :func:`~sofic.generators.synchronization_diagnostics.predictive_separation`.
+        """
+        from sofic.generators.synchronization_diagnostics import predictive_separation
+
+        return predictive_separation(self, horizon, max_words=max_words)
+
+    def synchronization_error(self, length: int, **kwargs: Any) -> SynchronizationError:
+        """Finite-history endpoint classification error :cite:`Wieczynski2026`.
+
+        See :func:`~sofic.generators.synchronization_diagnostics.synchronization_error`
+        for enumeration, Monte Carlo, budgets and error-estimate semantics.
+        """
+        from sofic.generators.synchronization_diagnostics import synchronization_error
+
+        return synchronization_error(self, length, **kwargs)
 
     def is_exactly_synchronizable(self) -> bool:
         """Return whether the machine is exactly synchronizable (Travers & Crutchfield, arXiv:1008.4182).

@@ -72,6 +72,16 @@ from sofic.generators.renyi import pressure, rate_function, renyi_entropy_rate
 from sofic.generators.stack_hmm import HiddenMarkovStackModel
 from sofic.generators.state_splitting import amalgamate, split_state
 from sofic.generators.support import is_absolutely_continuous, support_equal, support_includes, support_nfa
+from sofic.generators.synchronization_diagnostics import (
+    PredictiveSeparation,
+    SynchronizationError,
+    predictive_separation,
+    predictive_separation_profile,
+    synchronization_error,
+    synchronization_error_bound,
+    synchronizing_words,
+    target_synchronization_radius,
+)
 from sofic.generators.topological_epsilon_enumeration import (
     count_topological_epsilon_machines,
     epsilon_machine_to_idfa_string,
@@ -94,6 +104,14 @@ from sofic.generators.wheeler_epsilon import (
 )
 
 __all__ = [
+    "PredictiveSeparation",
+    "SynchronizationError",
+    "predictive_separation",
+    "predictive_separation_profile",
+    "synchronization_error",
+    "synchronization_error_bound",
+    "synchronizing_words",
+    "target_synchronization_radius",
     "BidirectionalEpsilonMachine",
     "BlockEntropyDiagram",
     "BlockEntropyEstimates",
