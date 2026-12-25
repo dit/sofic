@@ -2,6 +2,19 @@
 
 ## Unreleased (0.4.0)
 
+### Quantitative synchronization and inverse stability
+
+- Added shortest synchronizing witnesses for every target and the target synchronization radius (not the reset
+  threshold), predictive separation profiles, and finite-history state-classification error by enumeration or
+  independently sampled stationary words, with the exponential synchronization bound of Wieczyński (2026).
+- Added exhaustive small-model stationary-edge TV distance, invariant under simultaneous source/target relabeling
+  and supporting different state counts through zero padding, with an explicit permutation budget.
+- Added conditional exact, known-graph and nonexact reconstruction-stability reports, including separate graph
+  recovery and edge-error regimes, prescribed or measured class margins, and externally supplied block-TV upper
+  bounds (including `word_bound / 2`). These float64 diagnostics are explicitly non-rigorous, not a new learner,
+  sample-complexity result or confidence statement about an unknown source. All model comparisons use stationary
+  starts, allow periodic chains and have explicit enumeration/subset budgets.
+
 ### Wheeler construction and bisimulation
 
 - `sofic.automata.minimum_wheeler_dfa` constructs a minimum partial Wheeler DFA

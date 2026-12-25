@@ -41,6 +41,11 @@ from sofic.inference.hmm import (
     two_slice_marginals,
     viterbi,
 )
+from sofic.inference.machine_distance import (
+    StationaryEdgeDistance,
+    stationary_edge_distance,
+    stationary_edge_distribution,
+)
 from sofic.inference.model_selection import (
     ModelScores,
     WAICResult,
@@ -52,6 +57,11 @@ from sofic.inference.model_selection import (
     score_model,
     waic,
     waic_epsilon_machine,
+)
+from sofic.inference.reconstruction_stability import (
+    RecoveryMargins,
+    RecoveryReport,
+    reconstruction_stability,
 )
 from sofic.inference.spectral import (
     SpectralInferenceError,
@@ -65,6 +75,12 @@ from sofic.inference.spectral import (
 )
 
 __all__ = [
+    "StationaryEdgeDistance",
+    "stationary_edge_distance",
+    "stationary_edge_distribution",
+    "RecoveryMargins",
+    "RecoveryReport",
+    "reconstruction_stability",
     "active",
     "ProcessOracle",
     "learn_epsilon_machine_active",

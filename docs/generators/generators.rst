@@ -77,4 +77,5 @@ Advanced
    quasi_realization
    minimal_quasi_realization
    synchronization
+   synchronization_diagnostics
    topological_epsilon_enumeration

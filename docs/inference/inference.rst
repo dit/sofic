@@ -51,6 +51,8 @@ The historical names ``InferMC`` and ``InferEM`` are retained as aliases for
    active_epsilon_learning
    model_selection
    diagnostics
+   machine_distance
+   reconstruction_stability
    hdp_hmm
    stack_hmm
    pymc
